@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Credentials never belong in this repo — they are injected from the environment.
+.env
+.env.*
+*.secret
+*.pem
