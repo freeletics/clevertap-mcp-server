@@ -85,6 +85,28 @@ class CleverTapMCPServer:
             _tag_env(t, self.env["label"]) for t in ALL_TOOLS if t["name"] in self.exposed
         ]
 
+    def instructions(self):
+        """Server-level guidance, returned once in the initialize result.
+
+        Says what this instance is and is not, so the model does not attempt a tool that was
+        never offered. Deliberately here rather than appended to all 34 tool descriptions:
+        tools/list is ~3.6k tokens and stays resident for the whole conversation, so a
+        per-tool sentence costs ~265 tokens every session to convey what one sentence conveys
+        for ~14. The environment label stays per-tool because both projects expose identically
+        named tools, so a caller with both connectors open needs it at the point of use.
+        """
+        scope = {
+            "all": "Both read and write tools are available.",
+            "read": "READ-ONLY: the write tools are not available and calls to them are refused.",
+            "write": "WRITE-ONLY: the read tools are not available. Pair with the read-only "
+                     "instance for lookups — sending a campaign requires reading it first.",
+        }[self.mode]
+        return (
+            f"CleverTap MCP server for {self.env['label']}. {scope} "
+            "Write tools additionally require confirm=true; without it the upload tools run "
+            "CleverTap's own dryRun validation and the rest refuse and send nothing."
+        )
+
     def resources(self):
         return [REFERENCE_RESOURCE]
 

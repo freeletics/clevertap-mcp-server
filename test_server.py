@@ -146,6 +146,14 @@ def test_jsonrpc_dispatch():
     assert init["result"]["serverInfo"]["name"] == "clevertap-integration"
     assert init["result"]["capabilities"] == {"tools": {}, "resources": {}}
 
+    # Mode is stated once here rather than appended to all 34 tool descriptions, which would
+    # cost ~265 tokens per session to say what this says for ~14.
+    for mode, expect in (("read", "READ-ONLY"), ("write", "WRITE-ONLY"), ("all", "Both read and write")):
+        s = CleverTapMCPServer("x", "production", mode=mode)
+        assert expect in s.instructions(), (mode, s.instructions())
+        assert not any(expect in t["description"] for t in s.tools()), \
+            f"mode {mode}: scope leaked into tool descriptions — that is the expensive place"
+
     # A notification (no "id") must produce no response at all.
     assert rpc(srv, {"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
 

@@ -61,6 +61,8 @@ def handle_rpc(server, message):
                 "protocolVersion": params.get("protocolVersion", PROTOCOL_VERSION),
                 "capabilities": {"tools": {}, "resources": {}},
                 "serverInfo": {"name": server.name, "version": server.version},
+                # Sent once, unlike a tool description — see CleverTapMCPServer.instructions.
+                "instructions": server.instructions(),
             }
         )
 
