@@ -1,0 +1,88 @@
+name: CI
+
+# Tests run on every pull request and every push to main. An image is built only when a
+# version tag is pushed, so a README fix does not produce a release and the deployment pins
+# something a human deliberately cut.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      # Match the runtime in the Dockerfile — testing on a version we do not ship is a
+      # weaker signal than testing on the one we do.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # No install step: the server and its tests are standard library only.
+      - run: python3 test_server.py
+
+  image:
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # GITHUB_TOKEN pushes to ghcr in this org — no PAT to store or rotate
+    steps:
+      - uses: actions/checkout@v5
+
+      - id: meta
+        run: echo "short=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      # QEMU so the arm64 layer can be produced on an amd64 runner. Cheap here because the
+      # image compiles nothing — it is a COPY of pure-Python sources.
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          # Both tags: the version is what a human reads, sha- keeps the convention the
+          # deployment manifests already use. Pin the digest below for immutability.
+          tags: |
+            ghcr.io/${{ github.repository }}:${{ github.ref_name }}
+            ghcr.io/${{ github.repository }}:sha-${{ steps.meta.outputs.short }}
+
+      - name: Summary
+        run: |
+          {
+            echo "### Image pushed"
+            echo
+            echo '| | |'
+            echo '|---|---|'
+            echo "| Version tag | \`${{ github.ref_name }}\` |"
+            echo "| Commit tag | \`sha-${{ steps.meta.outputs.short }}\` |"
+            echo "| Digest | \`${{ steps.build.outputs.digest }}\` |"
+            echo "| Platforms | linux/amd64, linux/arm64 |"
+            echo
+            echo "Pin the digest in the deployment manifest for immutability:"
+            echo
+            echo '```'
+            echo "image: ghcr.io/${{ github.repository }}@${{ steps.build.outputs.digest }}"
+            echo '```'
+            echo
+            echo "First release only: set the package to public in"
+            echo "Packages → clevertap-mcp-server → Package settings → Change visibility."
+            echo "Package visibility is separate from repository visibility; without this the"
+            echo "pods cannot pull."
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -54,6 +54,23 @@ Adding a domain: write the module, add it to `_DOMAINS` in `app.py`.
 - **The zero-dependency stance.** See the README's dependency section for the trade and the
   trigger for revisiting it. Adding a runtime dependency is a decision, not a detail.
 
+## Releasing
+
+Tests run on every pull request. An **image is built only when a version tag is pushed**, so
+main can move without producing a release:
+
+```fish
+# keep CleverTapMCPServer.version in app.py in step with the tag
+git tag v2.0.1 && git push origin v2.0.1
+```
+
+CI publishes `ghcr.io/freeletics/clevertap-mcp-server` at both the version tag and
+`sha-<short>`, for linux/amd64 and linux/arm64, and prints the digest in the run summary. Pin
+the digest where the server is deployed — a tag can be moved, a digest cannot.
+
+The very first release also needs the ghcr package set to public by hand; package visibility is
+separate from repository visibility.
+
 ## Credentials
 
 Never commit any. They come from the environment; `.gitignore` covers the usual accidents.
