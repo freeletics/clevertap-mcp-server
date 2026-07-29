@@ -46,7 +46,8 @@ WRITES    # the subset of tool names that mutate CleverTap state
 ```
 
 Adding a tool: add the schema, the handler and (if it writes) the name to `WRITES`, in the
-domain module. Adding a domain: write the module, add it to `_DOMAINS` in `app.py`.
+domain module. Adding a domain: write the module, add it to `_DOMAINS` in `app.py`. See
+[CONTRIBUTING.md](CONTRIBUTING.md) — it opens with the one rule that matters here.
 
 ## Configuration
 
