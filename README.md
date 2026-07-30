@@ -61,6 +61,7 @@ none should be — in production they are injected from a secret store.
 | `CLEVERTAP_TOKEN` | no | `X-CleverTap-Token` — only needed by `clevertap_trigger_external_campaign` when triggering more than one campaign at once. Single-campaign triggers work without it. |
 | `CLEVERTAP_ENV` | no | `integration` \| `production` (default `integration`). Selects the label stamped onto every tool description so the model can see which project it is talking to. It does **not** select credentials. |
 | `CLEVERTAP_TOOLS` | no | `all` \| `read` \| `write` (default `all`). Which slice of the 34 tools this process exposes. |
+| `CLEVERTAP_IDENTIFIER_TYPES` | no | Comma-separated subset of `identity`, `email`, `objectId` (default: all three). Restricts which user-lookup fields `get_user_profiles`/`get_wallet_details`/messaging tools advertise, to match this account's Settings → User Identity config — CleverTap returns an opaque 503 for a disabled identifier type rather than a clear error. An unrecognised value falls back to all three. |
 
 One process serves exactly one CleverTap project. Which project is reached is decided by the
 credentials in the environment, not by `CLEVERTAP_ENV` — run one container per project.

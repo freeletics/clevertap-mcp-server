@@ -2,6 +2,7 @@
 
 import json
 
+from .config import ENABLED_ID_FIELDS, ID_FIELDS_PHRASE
 from .errors import MCPError
 from .client import ct_request, is_error
 
@@ -42,7 +43,7 @@ def _handle_wallet_debit_credit(env, args):
 def _handle_get_wallet_details(env, args):
     identity, email, object_id = args.get("identity"), args.get("email"), args.get("objectId")
     if not (identity or email or object_id):
-        raise MCPError(-32602, "Provide one of identity, email, or objectId")
+        raise MCPError(-32602, f"Provide one of {ID_FIELDS_PHRASE}")
     params = {}
     if object_id:
         params["objectId"] = object_id
@@ -166,20 +167,23 @@ _TOOL_WALLET_DEBIT_CREDIT = {
 }
 
 
+# CleverTap's own priority when more than one is given is objectId, then email, then identity
+# — a different order from ID_FIELDS_PHRASE's display order, so kept separate.
+_wallet_priority = [f for f in ("objectId", "email", "identity") if f in ENABLED_ID_FIELDS]
+_wallet_priority_note = (
+    f" ({_wallet_priority[0]} takes priority if more than one given, then "
+    + ", then ".join(_wallet_priority[1:]) + ")"
+) if len(_wallet_priority) > 1 else ""
+
 _TOOL_GET_WALLET_DETAILS = {
     "name": "clevertap_get_wallet_details",
     "description": (
         "Get a user's wallet(s) — balances, points name, redeemed/credited/promised/expired "
-        "totals. Provide one of objectId, email, or identity (objectId takes priority if more "
-        "than one given, then email, then identity)."
+        f"totals. Provide {ID_FIELDS_PHRASE}{_wallet_priority_note}."
     ),
     "inputSchema": {
         "type": "object",
-        "properties": {
-            "objectId": {"type": "string"},
-            "email": {"type": "string"},
-            "identity": {"type": "string"},
-        },
+        "properties": {field: {"type": "string"} for field in ENABLED_ID_FIELDS},
     },
 }
 

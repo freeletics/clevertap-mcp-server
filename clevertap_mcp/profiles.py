@@ -2,6 +2,7 @@
 
 import json
 
+from .config import ENABLED_ID_FIELDS, ID_FIELDS_PHRASE
 from .errors import MCPError
 from .client import ct_request, is_error
 
@@ -15,7 +16,7 @@ def _handle_get_user_profiles(env, args):
     email, identity, object_id = args.get("email"), args.get("identity"), args.get("objectId")
     lookups = [v for v in (email, identity, object_id) if v]
     if len(lookups) > 1:
-        raise MCPError(-32602, "Provide only one of email, identity, or objectId.")
+        raise MCPError(-32602, f"Provide only one of {ID_FIELDS_PHRASE}.")
     if lookups:
         params = {}
         if email:
@@ -31,7 +32,7 @@ def _handle_get_user_profiles(env, args):
     if not (event_name and from_ and to):
         raise MCPError(
             -32602,
-            "Provide a cursor to continue pagination, or email/identity/objectId for a single "
+            f"Provide a cursor to continue pagination, or {ID_FIELDS_PHRASE} for a single "
             "profile, or event_name+from+to to look up profiles by event.",
         )
     step1_params = {
@@ -184,10 +185,16 @@ def _handle_upload_device_tokens(env, args):
     return prefix + json.dumps(resp, indent=2), is_error
 
 
+_ID_LOOKUP_PROPS = {
+    "email": {"type": "string", "description": "Single-profile lookup by email"},
+    "identity": {"type": "string", "description": "Single-profile lookup by identity"},
+    "objectId": {"type": "string", "description": "Single-profile lookup by CleverTap objectId"},
+}
+
 _TOOL_GET_USER_PROFILES = {
     "name": "clevertap_get_user_profiles",
     "description": (
-        "Fetch CleverTap user profiles. Three modes: (1) pass email, identity, or objectId "
+        f"Fetch CleverTap user profiles. Three modes: (1) pass {ID_FIELDS_PHRASE} "
         "for a single profile; (2) pass event_name+from+to (YYYYMMDD ints) to bulk-fetch "
         "profiles of users who performed that event, cursor-paginated; (3) pass a cursor from "
         "a prior bulk response to continue pagination. Cursors expire after 4 days."
@@ -195,9 +202,7 @@ _TOOL_GET_USER_PROFILES = {
     "inputSchema": {
         "type": "object",
         "properties": {
-            "email": {"type": "string", "description": "Single-profile lookup by email"},
-            "identity": {"type": "string", "description": "Single-profile lookup by identity"},
-            "objectId": {"type": "string", "description": "Single-profile lookup by CleverTap objectId"},
+            **{field: _ID_LOOKUP_PROPS[field] for field in ENABLED_ID_FIELDS},
             "event_name": {"type": "string", "description": "Bulk lookup: event users must have performed"},
             "from": {"type": "integer", "description": "Bulk lookup: start date, YYYYMMDD"},
             "to": {"type": "integer", "description": "Bulk lookup: end date, YYYYMMDD"},

@@ -225,6 +225,37 @@ def test_stdio_end_to_end():
         assert rejected.returncode == 2, (bad, rejected.stdout, rejected.stderr)
 
 
+def test_identifier_types_filter_tool_schemas():
+    """CLEVERTAP_IDENTIFIER_TYPES trims which id fields get_user_profiles/get_wallet_details expose."""
+    proc = subprocess.run(
+        [sys.executable, os.path.join(HERE, "server.py")],
+        input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}) + "\n",
+        capture_output=True, text=True, timeout=30, cwd=HERE,
+        env={**os.environ, "CLEVERTAP_IDENTIFIER_TYPES": "identity"},
+    )
+    assert proc.returncode == 0, proc.stderr
+    tools = {t["name"]: t for t in json.loads(proc.stdout.strip())["result"]["tools"]}
+
+    profiles_props = tools["clevertap_get_user_profiles"]["inputSchema"]["properties"]
+    assert "email" not in profiles_props and "objectId" not in profiles_props
+    assert "identity" in profiles_props
+
+    wallet_props = tools["clevertap_get_wallet_details"]["inputSchema"]["properties"]
+    assert set(wallet_props) == {"identity"}
+
+    # A typo'd/unrecognised value must fall back to showing everything, not hide every option.
+    fallback = subprocess.run(
+        [sys.executable, os.path.join(HERE, "server.py")],
+        input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}) + "\n",
+        capture_output=True, text=True, timeout=30, cwd=HERE,
+        env={**os.environ, "CLEVERTAP_IDENTIFIER_TYPES": "bogus"},
+    )
+    assert fallback.returncode == 0, fallback.stderr
+    fallback_tools = {t["name"]: t for t in json.loads(fallback.stdout.strip())["result"]["tools"]}
+    fallback_props = fallback_tools["clevertap_get_user_profiles"]["inputSchema"]["properties"]
+    assert {"identity", "email", "objectId"} <= set(fallback_props)
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for test in tests:

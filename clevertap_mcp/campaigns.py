@@ -4,8 +4,32 @@ reach real users on real devices."""
 import json
 
 from .errors import MCPError
-from .config import SEND_MESSAGE_PATHS
+from .config import ENABLED_ID_FIELDS, SEND_MESSAGE_PATHS
 from .client import ct_request, is_error
+
+# Recipient-targeting examples for the two messaging tools below. FBID is a distinct
+# identifier CleverTap doesn't gate behind the Settings > User Identity toggle this account
+# config filters (see config.py), so it always stays in send_message's example regardless of
+# ENABLED_ID_FIELDS. objectId keeps its own casing (not Title-cased) in both, matching the
+# actual JSON key CleverTap expects.
+_send_message_to_parts = []
+if "identity" in ENABLED_ID_FIELDS:
+    _send_message_to_parts.append('"Identity": ["user123"]')
+if "email" in ENABLED_ID_FIELDS:
+    _send_message_to_parts.append('"Email": ["a@b.com"]')
+_send_message_to_parts.append('"FBID": [...]')
+if "objectId" in ENABLED_ID_FIELDS:
+    _send_message_to_parts.append('"objectId": [...]')
+_SEND_MESSAGE_TO_EXAMPLE = "{" + ", ".join(_send_message_to_parts) + "}"
+
+_trigger_ext_to_parts = []
+if "identity" in ENABLED_ID_FIELDS:
+    _trigger_ext_to_parts.append('"identity": [...]')
+if "email" in ENABLED_ID_FIELDS:
+    _trigger_ext_to_parts.append('"email": ["a@b.com"]')
+if "objectId" in ENABLED_ID_FIELDS:
+    _trigger_ext_to_parts.append('"objectId": [...]')
+_TRIGGER_EXTERNAL_TO_EXAMPLE = "{" + ", ".join(_trigger_ext_to_parts) + "}"
 
 
 def _handle_get_campaigns(env, args):
@@ -307,7 +331,7 @@ _TOOL_SEND_MESSAGE = {
             "channel": {"type": "string", "enum": list(SEND_MESSAGE_PATHS), "description": "Which channel to send on"},
             "to": {
                 "type": "object", "additionalProperties": True,
-                "description": 'Recipient identifiers, e.g. {"Identity": ["user123"], "Email": ["a@b.com"], "FBID": [...], "objectId": [...]}',
+                "description": f"Recipient identifiers, e.g. {_SEND_MESSAGE_TO_EXAMPLE}",
             },
             "content": {
                 "type": "object", "additionalProperties": True,
@@ -343,7 +367,7 @@ _TOOL_TRIGGER_EXTERNAL_CAMPAIGN = {
         "properties": {
             "to": {
                 "type": "object", "additionalProperties": True,
-                "description": 'Recipient identifiers, e.g. {"email": ["a@b.com"], "identity": [...], "objectId": [...]}',
+                "description": f"Recipient identifiers, e.g. {_TRIGGER_EXTERNAL_TO_EXAMPLE}",
             },
             "campaign_ids": {
                 "type": "array", "items": {}, "minItems": 1, "maxItems": 5,
