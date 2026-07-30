@@ -71,11 +71,18 @@ def test_tool_modes():
         else:
             raise AssertionError(f"mode={bad!r} should have been rejected")
 
-    # Writes must carry destructiveHint or a gateway policy filtering on it does nothing.
+    # Every tool must carry an explicit hint, in both directions. The MCP spec defaults an
+    # absent readOnlyHint to false and an absent destructiveHint to true, so a read tool with
+    # no annotations reads to a client as "not read-only, potentially destructive" — this bit
+    # us live: a client bucketed all 34 tools (including the 18 reads) under "Write/delete
+    # tools" needing approval, because only the 16 writes carried annotations at all.
     for tool in full.tools():
         is_write = tool["name"] in app.WRITE_TOOLS
-        hinted = tool.get("annotations", {}).get("destructiveHint", False)
-        assert hinted == is_write, f"{tool['name']}: destructiveHint={hinted}, write={is_write}"
+        annotations = tool.get("annotations", {})
+        assert annotations.get("destructiveHint") == is_write, \
+            f"{tool['name']}: destructiveHint={annotations.get('destructiveHint')}, write={is_write}"
+        assert annotations.get("readOnlyHint") == (not is_write), \
+            f"{tool['name']}: readOnlyHint={annotations.get('readOnlyHint')}, write={is_write}"
 
     # The environment label reaches the model on every tool.
     assert all("ENVIRONMENT: CleverTap PRODUCTION" in t["description"] for t in ro.tools())

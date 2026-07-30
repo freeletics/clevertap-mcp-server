@@ -29,15 +29,26 @@ WRITE_TOOLS = frozenset().union(*(domain.WRITES for domain in _DOMAINS))
 
 
 def _tag_env(tool, env_label):
-    """Stamp the environment onto a tool's description, and flag writes as destructive.
+    """Stamp the environment onto a tool's description, and annotate read vs write.
 
-    destructiveHint is what lets a gateway policy recognise a write — such a policy is a
-    silent no-op without the annotation.
+    Every tool gets an explicit hint — never leave a read tool with no annotations at all.
+    The MCP spec defaults an absent readOnlyHint to false and an absent destructiveHint to
+    true, so an unannotated tool reads to a client as "not read-only, potentially
+    destructive" by default. Confirmed live: with only the 16 writes annotated, a client
+    bucketed all 34 tools — including the 18 reads — under "Write/delete tools" needing
+    approval, because the 18 reads carried no annotations to override that default.
+
+    destructiveHint is also what lets a gateway policy recognise a write — such a policy is
+    a silent no-op without the annotation.
     """
     tagged = dict(tool)
     tagged["description"] = f"{tool['description']} ENVIRONMENT: {env_label}."
-    if tool["name"] in WRITE_TOOLS:
-        tagged["annotations"] = {**tool.get("annotations", {}), "destructiveHint": True}
+    is_write = tool["name"] in WRITE_TOOLS
+    tagged["annotations"] = {
+        **tool.get("annotations", {}),
+        "readOnlyHint": not is_write,
+        "destructiveHint": is_write,
+    }
     return tagged
 
 
@@ -68,7 +79,7 @@ class CleverTapMCPServer:
     configuration having landed.
     """
 
-    version = "2.1.0"
+    version = "2.2.0"
 
     def __init__(self, mcp_name, env_key, mode="all"):
         if env_key not in ENV_LABELS:
