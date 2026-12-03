@@ -25,7 +25,7 @@ unchanged; **transport, authentication and auditing were dropped on purpose** �
 | `server.py` | stdio entry point: newline-delimited JSON-RPC 2.0 on stdin/stdout. No dependencies. |
 | `clevertap_mcp/config.py` | Region, timeouts, credentials from the environment, CleverTap path maps. |
 | `clevertap_mcp/client.py` | Authenticated HTTP against one CleverTap project, plus the async-poll and error-shape quirks. **Read the comments before "simplifying" anything here** — each one records a live-API surprise. |
-| `clevertap_mcp/errors.py` | `MCPError`. |
+| `clevertap_mcp/errors.py` | `MCPError` and `int_arg` (integer tool arguments). |
 | `clevertap_mcp/profiles.py` | Profiles, events, device tokens — 7 tools. |
 | `clevertap_mcp/analytics.py` | Counts, trends, event breakdowns, `req_id` polling — 7 tools. |
 | `clevertap_mcp/campaigns.py` | Campaigns, content blocks and outbound messaging — 10 tools. **The blast radius lives here.** |

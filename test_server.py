@@ -226,7 +226,9 @@ def test_event_breakdown_keeps_counts_on_failure_and_validates_args():
     }
 
     def fake_request(env, method, path, body=None, params=None, timeout=None):
-        assert timeout is not None and timeout <= analytics.BREAKDOWN_TIME_BUDGET + 1
+        # Page reads are bounded by the remaining budget; step 1 gets the full HTTP timeout.
+        limit = analytics.HTTP_TIMEOUT if method == "POST" else analytics.BREAKDOWN_TIME_BUDGET + 1
+        assert timeout is not None and timeout <= limit, (method, timeout)
         return {"cursor": "c1"} if method == "POST" else pages[params["cursor"]]
 
     def rejects(args):
@@ -305,6 +307,17 @@ def test_event_breakdown_first_page_failure_and_filter_forwarding():
     failed = json.loads(failed_text)
     assert failed_error is True and failed["next_cursor"] == "bad" and len(failed["error"]) <= 500, failed
     assert top_n_rejected
+
+
+def test_breakdown_value_matching_and_identifying_names():
+    same, ident = analytics._same, analytics._identifying
+    assert same(10.0, 10) and same("10", 10.0) and same(True, "true")
+    assert not same("Android", "android")  # strings stay case-sensitive
+    assert not same("12345678901234567891", "12345678901234567892")  # no float collisions
+    for name in ("Email ID", "user_email", "Customer Email", "phone_no", "Identity", "first_name"):
+        assert ident(name), name
+    for name in ("Phone model", "Email opened", "Workout name", "name", "wzrk_id", "Campaign type"):
+        assert not ident(name), name
 
 
 def test_content_blocks_and_export_errors():

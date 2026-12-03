@@ -2,9 +2,10 @@
 
 import json
 import time
+from decimal import Decimal, InvalidOperation
 
 from .errors import MCPError, int_arg
-from .config import POLL_INTERVAL, POLLABLE_PATHS
+from .config import HTTP_TIMEOUT, POLL_INTERVAL, POLLABLE_PATHS
 from .client import ct_request, ct_request_with_poll, format_pollable_response, is_error
 
 
@@ -21,28 +22,32 @@ def _handle_counts(env, path, args):
 
 _SAFE_PROFILE_FIELDS = {"platform"}  # never identity/email/name: results flow into model context
 _GROUP_PREFIXES = ("event_props.", "session_props.", "profile.")
-# Event/session property names that hold identifying values; never groupable. Matched on the
-# whole name (case, spaces, _ and - ignored) so "Phone model" or "Email opened" stay usable.
-_IDENTIFYING_PROP_NAMES = {
-    "email", "emailaddress", "phone", "phonenumber", "mobile", "mobilenumber", "identity",
-    "objectid", "userid", "name", "fullname", "firstname", "lastname",
-}
+# Event/session property names that hold identifying values; never groupable. A name is blocked
+# when it ends with one of these (case, spaces, _ and - ignored): "user_email" and "Email ID" are
+# blocked, "Phone model", "Email opened" and "Workout name" stay usable. Best-effort, not a
+# guarantee: other property values come back verbatim.
+_IDENTIFYING_SUFFIXES = (
+    "email", "emailid", "emailaddress", "phone", "phoneno", "phonenumber", "mobile", "mobileno",
+    "mobilenumber", "identity", "objectid", "userid", "fullname", "firstname", "lastname",
+)
 # Only operators confirmed live on the export are forwarded to CleverTap; the rest are applied
 # locally only, so an unknown server-side meaning can't silently drop records.
 _SERVER_FILTER_OPS = {"contains"}
 
 
 def _identifying(name):
-    return name.lower().replace(" ", "").replace("_", "").replace("-", "") in _IDENTIFYING_PROP_NAMES
+    return name.lower().replace(" ", "").replace("_", "").replace("-", "").endswith(_IDENTIFYING_SUFFIXES)
 
 
 def _same(v, x):
-    """Export values and filter values differ in type (10 vs 10.0 vs "10"); compare loosely."""
-    if str(v).lower() == str(x).lower():  # also True vs "true"
+    """Export values and filter values differ in type (10 vs 10.0 vs "10", True vs "true")."""
+    if isinstance(v, bool) or isinstance(x, bool):
+        return str(v).lower() == str(x).lower()
+    if str(v) == str(x):
         return True
-    try:
-        return float(v) == float(x)
-    except (TypeError, ValueError):
+    try:  # Decimal, not float: long numeric ids must not collide
+        return Decimal(str(v)) == Decimal(str(x))
+    except (InvalidOperation, TypeError, ValueError):
         return False
 
 
@@ -110,8 +115,8 @@ def _handle_event_breakdown(env, args):
     max_pages = min(int_arg(args, "max_pages", 100), BREAKDOWN_MAX_PAGES)
     top_n = int_arg(args, "top_n", 200)
 
-    # Budget covers step 1 too, and each request gets only the remaining time (min 5 s),
-    # so one slow call can't run past a gateway's request timeout.
+    # Budget covers step 1 too, and each page request gets only the remaining time (min 5 s),
+    # so one slow page can't run past a gateway's request timeout.
     deadline = time.time() + BREAKDOWN_TIME_BUDGET
 
     def remaining():
@@ -127,7 +132,8 @@ def _handle_event_breakdown(env, args):
             # locally below, because "contains" on the server also matched a few extra records.
             body["event_properties"] = server_filters
         params = {"batch_size": 5000, "app": "false", "events": "false", "profile": "false"}
-        step1 = ct_request(env, "POST", "/1/events.json", body=body, params=params, timeout=remaining())
+        # Full timeout: step 1 only returns a cursor, and a wide range can take CleverTap a while.
+        step1 = ct_request(env, "POST", "/1/events.json", body=body, params=params, timeout=HTTP_TIMEOUT)
         if "cursor" not in step1:
             return json.dumps(step1, indent=2), True
         cursor = step1["cursor"]
@@ -414,7 +420,9 @@ _TOOL_EVENT_BREAKDOWN = {
                 "description": (
                     'Event-property filters, ANDed, e.g. [{"name": "wzrk_id", "operator": '
                     '"contains", "value": "1796225863"}]. Operators: equals, contains, '
-                    "not_contains, in, not_in, exists, not_exists."
+                    "not_contains, in, not_in, exists, not_exists. Only contains narrows the export on "
+                    "CleverTap's side; the others are applied while paging, so on busy events also "
+                    "add a contains filter (e.g. on wzrk_id) to keep the call fast."
                 ),
             },
             "since_ts": {"type": "integer", "description": "Only events at or after this time, YYYYMMDDHHMMSS"},
