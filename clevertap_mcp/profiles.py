@@ -1,17 +1,36 @@
 """User profiles, events, and device tokens — the raw data plane."""
 
 import json
+import time
 
 from .config import ENABLED_ID_FIELDS, ID_FIELDS_PHRASE
 from .errors import MCPError
 from .client import ct_request, is_error
+from .config import POLL_INTERVAL, POLL_TIMEOUT
+
+EXPORT_DEFAULT_BATCH = 100  # a chat can't use thousands of records; callers page with the cursor
+
+
+def _fetch_page(env, path, cursor):
+    """GET one export page. Confirmed live: a fresh profiles export answers
+    {"status": "fail", "code": 2, "error": "Request still in progress..."} for a while, so retry
+    briefly instead of surfacing that as a failure."""
+    deadline = time.time() + POLL_TIMEOUT
+    resp = ct_request(env, "GET", path, params={"cursor": cursor})
+    while resp.get("code") == 2 and time.time() < deadline:
+        time.sleep(POLL_INTERVAL)
+        resp = ct_request(env, "GET", path, params={"cursor": cursor})
+    if resp.get("code") == 2:
+        msg = {"status": "pending", "cursor": cursor,
+               "note": "CleverTap is still preparing this export. Call again with this cursor in a little while."}
+        return json.dumps(msg, indent=2), False
+    return json.dumps(resp, indent=2), resp.get("status") == "fail"
 
 
 def _handle_get_user_profiles(env, args):
     cursor = args.get("cursor")
     if cursor:
-        resp = ct_request(env, "GET", "/1/profiles.json", params={"cursor": cursor})
-        return json.dumps(resp, indent=2), is_error(resp)
+        return _fetch_page(env, "/1/profiles.json", cursor)
 
     email, identity, object_id = args.get("email"), args.get("identity"), args.get("objectId")
     lookups = [v for v in (email, identity, object_id) if v]
@@ -36,9 +55,9 @@ def _handle_get_user_profiles(env, args):
             "profile, or event_name+from+to to look up profiles by event.",
         )
     step1_params = {
-        "batch_size": args.get("batch_size", 5000),
+        "batch_size": args.get("batch_size", EXPORT_DEFAULT_BATCH),
         "app": str(bool(args.get("app", False))).lower(),
-        "events": str(bool(args.get("events", True))).lower(),
+        "events": str(bool(args.get("events", False))).lower(),
         "profile": str(bool(args.get("profile", True))).lower(),
     }
     step1 = ct_request(
@@ -48,8 +67,7 @@ def _handle_get_user_profiles(env, args):
     )
     if step1.get("status") != "success" or "cursor" not in step1:
         return json.dumps(step1, indent=2), True
-    step2 = ct_request(env, "GET", "/1/profiles.json", params={"cursor": step1["cursor"]})
-    return json.dumps(step2, indent=2), step2.get("status") == "fail"
+    return _fetch_page(env, "/1/profiles.json", step1["cursor"])
 
 
 def _handle_upload_user_profiles(env, args):
@@ -71,23 +89,22 @@ def _handle_upload_user_profiles(env, args):
         else "DRY RUN (confirm=false) — CleverTap validated this payload with dryRun=1; "
         "nothing was written. Set confirm=true to actually upload these records.\n\n"
     )
-    is_error = is_error(resp) or bool(resp.get("unprocessed"))
-    return prefix + json.dumps(resp, indent=2), is_error
+    failed = is_error(resp) or bool(resp.get("unprocessed"))
+    return prefix + json.dumps(resp, indent=2), failed
 
 
 def _handle_get_events(env, args):
     cursor = args.get("cursor")
     if cursor:
-        resp = ct_request(env, "GET", "/1/events.json", params={"cursor": cursor})
-        return json.dumps(resp, indent=2), is_error(resp)
+        return _fetch_page(env, "/1/events.json", cursor)
 
     event_name, from_, to = args.get("event_name"), args.get("from"), args.get("to")
     if not (event_name and from_ and to):
         raise MCPError(-32602, "Provide a cursor to continue pagination, or event_name+from+to to start.")
     step1_params = {
-        "batch_size": args.get("batch_size", 500),
+        "batch_size": args.get("batch_size", EXPORT_DEFAULT_BATCH),
         "app": str(bool(args.get("app", False))).lower(),
-        "events": str(bool(args.get("events", True))).lower(),
+        "events": str(bool(args.get("events", False))).lower(),
         "profile": str(bool(args.get("profile", True))).lower(),
     }
     step1 = ct_request(
@@ -97,8 +114,7 @@ def _handle_get_events(env, args):
     )
     if "cursor" not in step1:
         return json.dumps(step1, indent=2), True
-    step2 = ct_request(env, "GET", "/1/events.json", params={"cursor": step1["cursor"]})
-    return json.dumps(step2, indent=2), step2.get("status") == "fail"
+    return _fetch_page(env, "/1/events.json", step1["cursor"])
 
 
 def _handle_upload_events(env, args):
@@ -120,8 +136,8 @@ def _handle_upload_events(env, args):
         else "DRY RUN (confirm=false) — CleverTap validated this payload with dryRun=1; "
         "nothing was written. Set confirm=true to actually upload these records.\n\n"
     )
-    is_error = is_error(resp) or bool(resp.get("unprocessed"))
-    return prefix + json.dumps(resp, indent=2), is_error
+    failed = is_error(resp) or bool(resp.get("unprocessed"))
+    return prefix + json.dumps(resp, indent=2), failed
 
 
 def _handle_delete_user_profile(env, args):
@@ -181,8 +197,8 @@ def _handle_upload_device_tokens(env, args):
         else "DRY RUN (confirm=false) — CleverTap validated this payload with dryRun=1; "
         "nothing was written. Set confirm=true to actually upload these records.\n\n"
     )
-    is_error = is_error(resp) or bool(resp.get("unprocessed"))
-    return prefix + json.dumps(resp, indent=2), is_error
+    failed = is_error(resp) or bool(resp.get("unprocessed"))
+    return prefix + json.dumps(resp, indent=2), failed
 
 
 _ID_LOOKUP_PROPS = {
@@ -206,9 +222,9 @@ _TOOL_GET_USER_PROFILES = {
             "event_name": {"type": "string", "description": "Bulk lookup: event users must have performed"},
             "from": {"type": "integer", "description": "Bulk lookup: start date, YYYYMMDD"},
             "to": {"type": "integer", "description": "Bulk lookup: end date, YYYYMMDD"},
-            "batch_size": {"type": "integer", "description": "Records per page, max 5000 (default 5000)"},
+            "batch_size": {"type": "integer", "description": "Records per page, max 5000 (default 100)"},
             "app": {"type": "boolean", "description": "Include app/device fields (default false)"},
-            "events": {"type": "boolean", "description": "Include event summaries (default true)"},
+            "events": {"type": "boolean", "description": "Include per-user event summaries (default false; very large — ~2.7 MB per page)"},
             "profile": {"type": "boolean", "description": "Include custom profile properties (default true)"},
             "cursor": {"type": "string", "description": "Cursor from a previous bulk response, to continue paging"},
         },
@@ -262,9 +278,9 @@ _TOOL_GET_EVENTS = {
             "event_name": {"type": "string", "description": "Event type to export"},
             "from": {"type": "integer", "description": "Start date, YYYYMMDD"},
             "to": {"type": "integer", "description": "End date, YYYYMMDD"},
-            "batch_size": {"type": "integer", "description": "Records per page, max 5000 (default 500)"},
+            "batch_size": {"type": "integer", "description": "Records per page, max 5000 (default 100)"},
             "app": {"type": "boolean", "description": "Include app/device fields (default false)"},
-            "events": {"type": "boolean", "description": "Include event summaries (default true)"},
+            "events": {"type": "boolean", "description": "Include per-user event summaries (default false; very large — ~2.7 MB per page)"},
             "profile": {"type": "boolean", "description": "Include custom profile properties (default true)"},
             "cursor": {"type": "string", "description": "Cursor from a previous response, to continue paging"},
         },

@@ -59,7 +59,30 @@ def _handle_get_message_reports(env, args):
     if "daily" in args:
         body["daily"] = bool(args["daily"])
     resp = ct_request(env, "POST", "/1/message/report.json", body=body)
+    messages = resp.get("messages")
+    if isinstance(messages, list) and (args.get("name_contains") or args.get("compact") or args.get("status")):
+        # The report API has no name filter, and a year of campaigns is several hundred KB.
+        needle = str(args.get("name_contains") or "").lower()
+        messages = [m for m in messages if needle in str(m.get("message_name", "")).lower()]
+        # Confirmed live: CleverTap silently ignores status=["draft"] and returns every status
+        # ("scheduled" is honoured), so enforce the status filter here too.
+        if args.get("status"):
+            wanted = {str(x).lower() for x in args["status"]}
+            messages = [m for m in messages if str(m.get("status", "")).lower() in wanted]
+        if args.get("compact"):
+            messages = [_compact_message(m) for m in messages]
+        resp = {**resp, "messages": messages, "total_results": len(messages)}
     return json.dumps(resp, indent=2), is_error(resp)
+
+
+def _compact_message(m):
+    totals = {}
+    for row in m.get("data") or []:
+        for k in ("sent", "viewed", "clicked"):
+            if isinstance(row.get(k), (int, float)):
+                totals[k] = totals.get(k, 0) + row[k]
+    keys = ("message id", "message_name", "channel", "status", "start_date")
+    return {**{k: m.get(k) for k in keys}, **totals}
 
 
 def _handle_create_campaign(env, args):
@@ -202,9 +225,12 @@ def _handle_trigger_bulletin(env, args):
 _TOOL_GET_CAMPAIGNS = {
     "name": "clevertap_get_campaigns",
     "description": (
-        "List campaigns (created via the CleverTap API) whose scheduled start time falls within a "
-        "date range. Returns id, name, scheduled_on, and status for each — use the id with "
-        "clevertap_get_campaign_report for detailed metrics."
+        "List ONLY campaigns created via the CleverTap API whose scheduled start time falls within "
+        "a date range. Campaigns built in the CleverTap dashboard (usually most of them) and "
+        "drafts are NOT returned — an empty result does not mean no campaigns exist. To find "
+        "campaigns by channel, status (draft, scheduled, running, …) or name, use "
+        "clevertap_get_message_reports instead. Returns id, name, scheduled_on, and status — use "
+        "the id with clevertap_get_campaign_report for detailed metrics."
     ),
     "inputSchema": {
         "type": "object",
@@ -220,8 +246,11 @@ _TOOL_GET_CAMPAIGNS = {
 _TOOL_GET_CAMPAIGN_REPORT = {
     "name": "clevertap_get_campaign_report",
     "description": (
-        "Get delivery metrics (sent, clicked) for one campaign by id. Only available once the "
-        "campaign has completed; find the id via clevertap_get_campaigns."
+        "Get delivery metrics (sent, clicked) for one API-created campaign by id, once it has "
+        "completed (otherwise: 'This target hasn't been completed'). Find the id via "
+        "clevertap_get_campaigns. For campaigns built in the dashboard, use "
+        "clevertap_get_message_reports (sent/viewed/clicked) or clevertap_event_breakdown "
+        "(views over time, per platform) instead."
     ),
     "inputSchema": {
         "type": "object",
@@ -234,9 +263,13 @@ _TOOL_GET_CAMPAIGN_REPORT = {
 _TOOL_GET_MESSAGE_REPORTS = {
     "name": "clevertap_get_message_reports",
     "description": (
-        "List messages/campaigns within a date range (matched by start date), with delivery "
-        "metrics (sent, viewed, clicked). Optionally filter by channel, delivery type, status, "
-        "message_type, or label."
+        "List messages/campaigns within a date range (matched by start date), including ones "
+        "built in the CleverTap dashboard and drafts, with name, channel, status and delivery "
+        "metrics (sent, viewed, clicked). This is the tool for questions like 'scheduled push "
+        "campaigns' or 'drafts about X'. Filter by channel, delivery type, status (draft, "
+        "scheduled, running, stopped, completed), message_type or label; name_contains filters "
+        "by name. Wide ranges can return hundreds of campaigns: use name_contains and/or "
+        "compact=true to keep the response small."
     ),
     "inputSchema": {
         "type": "object",
@@ -258,6 +291,11 @@ _TOOL_GET_MESSAGE_REPORTS = {
             "message_type": {"type": "array", "items": {"type": "string"}, "description": "single, ab, message_on_user_property"},
             "label": {"type": "array", "items": {"type": "string"}},
             "daily": {"type": "boolean", "description": "Day-wise split instead of one aggregate entry (default false)"},
+            "name_contains": {"type": "string", "description": "Only campaigns whose name contains this text (case-insensitive)"},
+            "compact": {
+                "type": "boolean",
+                "description": "Return only id, name, channel, status, start_date and totals per campaign (default false)",
+            },
         },
         "required": ["from", "to"],
     },

@@ -13,7 +13,7 @@ Layout:
     segments.py    remote config, custom lists, catalog     (6 tools)
     loyalty.py     wallet, vouchers, coupons                (7 tools)
     reference.py   the clevertap://reference resource
-    app.py         assembles the 34 tools from the five domain modules;
+    app.py         assembles the 35 tools from the five domain modules;
                    CleverTapMCPServer
 
 `../server.py` is the stdio entry point.

@@ -34,10 +34,10 @@ urllib.request.urlopen = _no_network
 
 
 def test_tool_registration():
-    assert len(app.ALL_TOOLS) == 34, len(app.ALL_TOOLS)
+    assert len(app.ALL_TOOLS) == 35, len(app.ALL_TOOLS)
     assert len(app.WRITE_TOOLS) == 16, sorted(app.WRITE_TOOLS)
     reads = {t["name"] for t in app.ALL_TOOLS} - app.WRITE_TOOLS
-    assert len(reads) == 18, sorted(reads)
+    assert len(reads) == 19, sorted(reads)
     assert set(app.HANDLERS) == {t["name"] for t in app.ALL_TOOLS}
     # Every tool name is namespaced, so nothing collides with another server behind a gateway.
     for tool in app.ALL_TOOLS:
@@ -51,12 +51,12 @@ def test_tool_modes():
     ro = CleverTapMCPServer("clevertap-production", "production", mode="read")
     wo = CleverTapMCPServer("clevertap-production", "production", mode="write")
 
-    assert len(full.tools()) == 34
-    assert len(ro.tools()) == 18
+    assert len(full.tools()) == 35
+    assert len(ro.tools()) == 19
     assert len(wo.tools()) == 16
     assert not (app.WRITE_TOOLS & {t["name"] for t in ro.tools()})
     assert {t["name"] for t in wo.tools()} == app.WRITE_TOOLS
-    # read and write must partition the 34 exactly — a deployment may run a read instance and
+    # read and write must partition the 35 exactly — a deployment may run a read instance and
     # a write instance behind one gateway, where an overlap is a duplicate tool name.
     assert not ({t["name"] for t in ro.tools()} & {t["name"] for t in wo.tools()})
     assert {t["name"] for t in ro.tools()} | {t["name"] for t in wo.tools()} == {
@@ -145,6 +145,137 @@ def test_handler_wiring_reaches_the_request_layer():
     assert calls[0][1]["event_name"] == "Charged", calls
 
 
+def test_event_breakdown_aggregates_pages_without_personal_data():
+    def rec(ts, wzrk_id, platform):
+        return {"ts": ts, "event_props": {"wzrk_id": wzrk_id},
+                "profile": {"platform": platform, "email": "a@b.c", "name": "X"}}
+
+    pages = {
+        "c1": {"records": [rec(20261203080000, "1796225863_20261203", "Android"),
+                           rec(20261203090000, "1796225863_20261203", "Android"),
+                           rec(20261203091500, "1796225863_20261203", "iOS")],
+               "next_cursor": "c2"},
+        "c2": {"records": [rec(20261203100000, "1796225863_20261202", "Android"),
+                           rec(20261203100000, "999_20261203", "Android")],
+               "next_cursor": "c3"},
+        "c3": {"records": []},
+    }
+    calls = []
+
+    def fake_request(env, method, path, body=None, params=None):
+        calls.append((method, path, body, params))
+        if method == "POST":
+            return {"cursor": "c1"}
+        return pages[params["cursor"]]
+
+    original = analytics.ct_request
+    analytics.ct_request = fake_request
+    try:
+        srv = CleverTapMCPServer("clevertap-integration", "integration")
+        srv.env["account_id"] = "id"
+        srv.env["passcode"] = "pass"
+        args = {
+            "event_name": "Notification Viewed", "from": 20261203, "to": 20261203,
+            "group_by": ["profile.platform", "hour"],
+            "filters": [{"name": "wzrk_id", "operator": "contains", "value": "1796225863"}],
+            "since_ts": 20261203084800,
+        }
+        text, is_error = srv.call_tool("clevertap_event_breakdown", args)
+        # A page cap leaves a resumable cursor instead of silently dropping data.
+        capped, _ = srv.call_tool("clevertap_event_breakdown", {**args, "max_pages": 1})
+        # Identifying profile fields must never be groupable.
+        try:
+            srv.call_tool("clevertap_event_breakdown", {**args, "group_by": ["profile.email"]})
+        except MCPError as e:
+            rejected = "profile.email" in str(e)
+        else:
+            rejected = False
+    finally:
+        analytics.ct_request = original
+
+    assert is_error is False, text
+    out = json.loads(text)
+    assert out["records_scanned"] == 5 and out["records_matched"] == 3 and not out["truncated"], out
+    assert {(g["key"]["profile.platform"], g["key"]["hour"]): g["count"] for g in out["groups"]} == {
+        ("Android", 2026120309): 1, ("iOS", 2026120309): 1, ("Android", 2026120310): 1,
+    }, out
+    assert "a@b.c" not in text and "a@b.c" not in capped
+    assert json.loads(capped)["truncated"] is True and json.loads(capped)["next_cursor"] == "c2"
+    assert calls[0][1] == "/1/events.json" and calls[0][3]["events"] == "false", calls[0]
+    assert rejected
+
+
+def test_message_reports_name_filter_and_compact():
+    from clevertap_mcp import campaigns
+
+    report = {"status": "success", "total_results": 2, "messages": [
+        {"message id": 1, "message_name": "pn_Wrapped_2026", "channel": "Push", "status": "draft",
+         "start_date": "1 Dec, 2026", "labels": [], "data": [{"sent": 3, "viewed": 2, "clicked": 1}]},
+        {"message id": 2, "message_name": "iam_advent", "channel": "InApp", "status": "draft",
+         "start_date": "2 Dec, 2026", "labels": [], "data": [{"sent": 9, "viewed": 9, "clicked": 0}]},
+        {"message id": 3, "message_name": "pn_wrapped_live", "channel": "Push", "status": "completed",
+         "start_date": "2 Dec, 2026", "labels": [], "data": [{"sent": 9, "viewed": 9, "clicked": 0}]},
+    ]}
+    original = campaigns.ct_request
+    campaigns.ct_request = lambda *a, **k: report
+    try:
+        srv = CleverTapMCPServer("clevertap-integration", "integration")
+        srv.env["account_id"] = "id"
+        srv.env["passcode"] = "pass"
+        text, is_error = srv.call_tool("clevertap_get_message_reports", {
+            "from": "20261101", "to": "20270131", "status": ["draft"],
+            "name_contains": "wrapped", "compact": True,
+        })
+        plain, _ = srv.call_tool("clevertap_get_message_reports", {"from": "20261101", "to": "20270131"})
+    finally:
+        campaigns.ct_request = original
+
+    assert is_error is False, text
+    out = json.loads(text)
+    assert out["total_results"] == 1, out
+    assert out["messages"] == [{"message id": 1, "message_name": "pn_Wrapped_2026", "channel": "Push",
+                                "status": "draft", "start_date": "1 Dec, 2026",
+                                "sent": 3, "viewed": 2, "clicked": 1}], out
+    # CleverTap ignores status=["draft"], so the server must drop the completed one itself.
+    assert all(m["status"] == "draft" for m in out["messages"]), out
+    # Without the new arguments the response is passed through unchanged.
+    assert json.loads(plain) == report
+
+
+def test_profile_exports_wait_for_pending_pages_and_uploads_do_not_crash():
+    from clevertap_mcp import profiles
+
+    replies = iter([{"status": "success", "cursor": "c1"},
+                    {"status": "fail", "code": 2, "error": "Request still in progress, please retry later"},
+                    {"status": "success", "records": [{"x": 1}]}])
+    calls = []
+
+    def fake_request(env, method, path, body=None, params=None):
+        calls.append((method, path, params))
+        return {"status": "success"} if path == "/1/upload" else next(replies)
+
+    original, original_sleep = profiles.ct_request, profiles.time.sleep
+    profiles.ct_request, profiles.time.sleep = fake_request, lambda _s: None
+    try:
+        srv = CleverTapMCPServer("clevertap-integration", "integration")
+        srv.env["account_id"] = "id"
+        srv.env["passcode"] = "pass"
+        text, is_error = srv.call_tool("clevertap_get_user_profiles",
+                                       {"event_name": "App Launched", "from": 20261203, "to": 20261203})
+        # These three write tools used to raise UnboundLocalError on every call (is_error shadowed).
+        uploads = [
+            srv.call_tool("clevertap_upload_user_profiles", {"records": [{"identity": "u1", "profileData": {}}]}),
+            srv.call_tool("clevertap_upload_events", {"records": [{"identity": "u1", "evtName": "Probe"}]}),
+        ]
+    finally:
+        profiles.ct_request, profiles.time.sleep = original, original_sleep
+
+    assert is_error is False and json.loads(text)["records"] == [{"x": 1}], text
+    assert calls[0][2]["events"] == "false" and calls[0][2]["batch_size"] == 100, calls[0]
+    for upload_text, upload_error in uploads:
+        assert upload_error is False and upload_text.startswith("DRY RUN"), upload_text
+
+
 def test_jsonrpc_dispatch():
     srv = CleverTapMCPServer("clevertap-integration", "integration")
     rpc = server.handle_rpc
@@ -153,7 +284,7 @@ def test_jsonrpc_dispatch():
     assert init["result"]["serverInfo"]["name"] == "clevertap-integration"
     assert init["result"]["capabilities"] == {"tools": {}, "resources": {}}
 
-    # Mode is stated once here rather than appended to all 34 tool descriptions, which would
+    # Mode is stated once here rather than appended to all 35 tool descriptions, which would
     # cost ~265 tokens per session to say what this says for ~14.
     for mode, expect in (("read", "READ-ONLY"), ("write", "WRITE-ONLY"), ("all", "Both read and write")):
         s = CleverTapMCPServer("x", "production", mode=mode)
@@ -165,7 +296,7 @@ def test_jsonrpc_dispatch():
     assert rpc(srv, {"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
 
     assert rpc(srv, {"jsonrpc": "2.0", "id": 2, "method": "ping"})["result"] == {}
-    assert len(rpc(srv, {"jsonrpc": "2.0", "id": 3, "method": "tools/list"})["result"]["tools"]) == 34
+    assert len(rpc(srv, {"jsonrpc": "2.0", "id": 3, "method": "tools/list"})["result"]["tools"]) == 35
 
     res = rpc(srv, {"jsonrpc": "2.0", "id": 4, "method": "resources/list"})["result"]["resources"]
     assert res[0]["uri"] == "clevertap://reference"
@@ -207,7 +338,7 @@ def test_stdio_end_to_end():
     # Exactly two responses: the notification must not have produced one.
     assert len(out) == 2, out
     assert out[0]["result"]["serverInfo"]["name"] == "clevertap-production"
-    assert len(out[1]["result"]["tools"]) == 18, "read mode should expose 18 tools"
+    assert len(out[1]["result"]["tools"]) == 19, "read mode should expose 19 tools"
     assert "tools=read" in proc.stderr and "credentials=MISSING" in proc.stderr
 
     bad = subprocess.run(
