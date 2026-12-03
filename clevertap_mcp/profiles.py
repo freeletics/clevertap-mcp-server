@@ -24,7 +24,7 @@ def _fetch_page(env, path, cursor):
         msg = {"status": "pending", "cursor": cursor,
                "note": "CleverTap is still preparing this export. Call again with this cursor in a little while."}
         return json.dumps(msg, indent=2), False
-    return json.dumps(resp, indent=2), resp.get("status") == "fail"
+    return json.dumps(resp, indent=2), is_error(resp)
 
 
 def _handle_get_user_profiles(env, args):

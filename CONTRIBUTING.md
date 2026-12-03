@@ -13,7 +13,7 @@ and hostnames with the infrastructure configuration. Reviewers: this is the thin
 python3 test_server.py
 ```
 
-Eleven checks, no framework, no network — it asserts loudly if a code path tries to reach the
+Thirteen checks, no framework, no network — it asserts loudly if a code path tries to reach the
 real API. Everything below is enforced by it, so a green run means you have not broken the
 invariants.
 

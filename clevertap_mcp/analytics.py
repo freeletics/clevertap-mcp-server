@@ -3,7 +3,7 @@
 import json
 import time
 
-from .errors import MCPError
+from .errors import MCPError, int_arg
 from .config import POLL_INTERVAL, POLLABLE_PATHS
 from .client import ct_request, ct_request_with_poll, format_pollable_response, is_error
 
@@ -21,12 +21,26 @@ def _handle_counts(env, path, args):
 
 _SAFE_PROFILE_FIELDS = {"platform"}  # never identity/email/name: results flow into model context
 _GROUP_PREFIXES = ("event_props.", "session_props.", "profile.")
+# Event/session property names that hold identifying values; never groupable.
+_IDENTIFYING_PROP_HINTS = ("email", "phone", "identity", "objectid")
+
+
+def _same(v, x):
+    """Export values and filter values differ in type (10 vs 10.0 vs "10"); compare loosely."""
+    if str(v) == str(x):
+        return True
+    try:
+        return float(v) == float(x)
+    except (TypeError, ValueError):
+        return False
+
+
 _LOCAL_OPS = {
-    "equals": lambda v, x: v is not None and str(v) == str(x),
+    "equals": lambda v, x: v is not None and _same(v, x),
     "contains": lambda v, x: v is not None and str(x) in str(v),
     "not_contains": lambda v, x: v is None or str(x) not in str(v),
-    "in": lambda v, x: v is not None and str(v) in {str(i) for i in x},
-    "not_in": lambda v, x: v is None or str(v) not in {str(i) for i in x},
+    "in": lambda v, x: v is not None and any(_same(v, i) for i in x),
+    "not_in": lambda v, x: v is None or not any(_same(v, i) for i in x),
     "exists": lambda v, x: v is not None,
     "not_exists": lambda v, x: v is None,
 }
@@ -42,7 +56,9 @@ def _group_value(record, field):
     if field == "hour":
         return ts // 10000
     section, _, name = field.partition(".")
-    return (record.get(section) or {}).get(name)
+    value = (record.get(section) or {}).get(name)
+    # Lists/objects (e.g. Charged "Items") aren't hashable group keys.
+    return json.dumps(value, sort_keys=True) if isinstance(value, (list, dict)) else value
 
 
 def _validate_breakdown_args(args):
@@ -59,10 +75,14 @@ def _validate_breakdown_args(args):
             raise MCPError(-32602, f"unsupported group_by field {field!r}")
         if field.startswith("profile.") and field.partition(".")[2] not in _SAFE_PROFILE_FIELDS:
             raise MCPError(-32602, f"{field!r} not allowed: only profile.platform (no identifying fields)")
+        if any(h in field.partition(".")[2].lower() for h in _IDENTIFYING_PROP_HINTS):
+            raise MCPError(-32602, f"{field!r} not allowed: looks like an identifying field")
     filters = args.get("filters") or []
     for f in filters:
         if not isinstance(f, dict) or f.get("operator") not in _LOCAL_OPS or not f.get("name"):
             raise MCPError(-32602, f"bad filter {f!r}; operators: {', '.join(_LOCAL_OPS)}")
+        if f["operator"] in ("in", "not_in") and not isinstance(f.get("value"), list):
+            raise MCPError(-32602, f"filter {f!r}: in/not_in need a list value")
     return group_by, filters
 
 
@@ -74,7 +94,15 @@ def _handle_event_breakdown(env, args):
     """
     group_by, filters = _validate_breakdown_args(args)
     since, until = args.get("since_ts"), args.get("until_ts")
-    max_pages = min(int(args.get("max_pages") or 100), BREAKDOWN_MAX_PAGES)
+    max_pages = min(int_arg(args, "max_pages", 100), BREAKDOWN_MAX_PAGES)
+    top_n = int_arg(args, "top_n", 200)
+
+    # Budget covers step 1 too, and each request gets only the remaining time (min 5 s),
+    # so one slow call can't run past a gateway's request timeout.
+    deadline = time.time() + BREAKDOWN_TIME_BUDGET
+
+    def remaining():
+        return max(5, deadline - time.time())
 
     cursor = args.get("cursor")
     if not cursor:
@@ -85,18 +113,18 @@ def _handle_event_breakdown(env, args):
             # locally below, because "contains" on the server also matched a few extra records.
             body["event_properties"] = filters
         params = {"batch_size": 5000, "app": "false", "events": "false", "profile": "false"}
-        step1 = ct_request(env, "POST", "/1/events.json", body=body, params=params)
+        step1 = ct_request(env, "POST", "/1/events.json", body=body, params=params, timeout=remaining())
         if "cursor" not in step1:
             return json.dumps(step1, indent=2), True
         cursor = step1["cursor"]
 
     counts, scanned, matched, pages, stop_reason, waiting = {}, 0, 0, 0, "max_pages", False
-    deadline = time.time() + BREAKDOWN_TIME_BUDGET
+    failed = None
     while cursor and pages < max_pages:
         if time.time() >= deadline:
             stop_reason = "export still being prepared" if waiting else "time budget"
             break
-        page = ct_request(env, "GET", "/1/events.json", params={"cursor": cursor})
+        page = ct_request(env, "GET", "/1/events.json", params={"cursor": cursor}, timeout=remaining())
         if page.get("code") == 2:
             # Confirmed live on the exports: "Request still in progress" — the page isn't ready
             # yet. Wait and retry the same cursor; the deadline above bounds the waiting.
@@ -105,7 +133,10 @@ def _handle_event_breakdown(env, args):
             continue
         waiting = False
         if is_error(page):
-            return json.dumps({"error": page, "pages_read": pages}, indent=2), True
+            # Keep what was counted and the failed cursor, so the caller can resume from it.
+            failed = page
+            stop_reason = f"page failed: {str(page.get('error') or page)[:200]}"
+            break
         pages += 1
         records = page.get("records") or []
         for rec in records:
@@ -122,7 +153,6 @@ def _handle_event_breakdown(env, args):
         # Only a missing next_cursor ends the export; an empty page may be followed by more.
         cursor = page.get("next_cursor")
 
-    top_n = int(args.get("top_n") or 200)
     rows = sorted(counts.items(), key=lambda kv: -kv[1])
     result = {
         "status": "success",
@@ -139,7 +169,10 @@ def _handle_event_breakdown(env, args):
             f"Stopped early ({stop_reason}). Call again with this cursor and the same group_by/"
             "filters/since_ts/until_ts, then add the counts together."
         )
-    return json.dumps(result, indent=2), False
+    if failed:
+        result["error"] = failed
+    # Only an error when nothing was counted; partial counts plus a cursor are still useful.
+    return json.dumps(result, indent=2), bool(failed) and pages == 0
 
 
 def _handle_real_time_counts(env, args):
@@ -340,8 +373,9 @@ _TOOL_EVENT_BREAKDOWN = {
         "or profile.platform, with optional event-property filters and a time window — e.g. "
         "views of one campaign after a given time, per platform and hour. Use it when "
         "clevertap_top_property_counts/clevertap_trends can't filter or split finely enough. It "
-        "pages through the raw event export server-side and returns only counts (no personal "
-        "data). Each call stops after ~25 s or max_pages; if truncated=true, call again with next_cursor and "
+        "pages through the raw event export server-side and returns only counts; profile fields "
+        "other than platform and identifying property names can't be grouped, but other "
+        "event/session property values come back verbatim as group keys. Each call stops after ~25 s or max_pages; if truncated=true, call again with next_cursor and "
         "the same arguments and sum the counts. Timestamps are as exported by CleverTap "
         "(YYYYMMDDHHMMSS, account timezone)."
     ),

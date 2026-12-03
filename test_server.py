@@ -165,7 +165,7 @@ def test_event_breakdown_aggregates_pages_without_personal_data():
     pending = {"c2": 1}  # c2 answers "still in progress" once before it is ready
     calls = []
 
-    def fake_request(env, method, path, body=None, params=None):
+    def fake_request(env, method, path, body=None, params=None, timeout=None):
         calls.append((method, path, body, params))
         if method == "POST":
             return {"cursor": "c1"}
@@ -216,6 +216,87 @@ def test_event_breakdown_aggregates_pages_without_personal_data():
     assert json.loads(capped)["truncated"] is True and json.loads(capped)["next_cursor"] == "c2"
     assert calls[0][1] == "/1/events.json" and calls[0][3]["events"] == "false", calls[0]
     assert rejected
+
+
+def test_event_breakdown_keeps_counts_on_failure_and_validates_args():
+    pages = {
+        "c1": {"records": [{"ts": 20261203080000, "event_props": {"Amount": 10.0, "Items": [{"id": 1}]}}],
+               "next_cursor": "c2"},
+        "c2": {"status": "fail", "error": "timed out"},
+    }
+
+    def fake_request(env, method, path, body=None, params=None, timeout=None):
+        assert timeout is not None and timeout <= analytics.BREAKDOWN_TIME_BUDGET + 1
+        return {"cursor": "c1"} if method == "POST" else pages[params["cursor"]]
+
+    def rejects(args):
+        try:
+            srv.call_tool("clevertap_event_breakdown", args)
+        except MCPError as e:
+            return e.code == -32602
+        return False
+
+    original = analytics.ct_request
+    analytics.ct_request = fake_request
+    try:
+        srv = CleverTapMCPServer("clevertap-integration", "integration")
+        srv.env["account_id"] = "id"
+        srv.env["passcode"] = "pass"
+        base = {"event_name": "Charged", "from": 20261203, "to": 20261203,
+                "group_by": ["event_props.Items"],
+                "filters": [{"name": "Amount", "operator": "in", "value": [10]}]}
+        text, is_error = srv.call_tool("clevertap_event_breakdown", base)
+        bad = [
+            {**base, "max_pages": "all"},
+            {**base, "group_by": ["event_props.Email"]},
+            {**base, "filters": [{"name": "Amount", "operator": "in", "value": "10"}]},
+        ]
+        rejected = [rejects(a) for a in bad]
+    finally:
+        analytics.ct_request = original
+
+    out = json.loads(text)
+    # A later page failing keeps the counts (10.0 matched 10, list value grouped) and the cursor.
+    assert is_error is False and out["records_matched"] == 1, out
+    assert out["groups"][0]["key"]["event_props.Items"] == '[{"id": 1}]', out
+    assert out["truncated"] and out["next_cursor"] == "c2" and "page failed" in out["note"], out
+    assert rejected == [True, True, True], rejected
+
+
+def test_content_blocks_and_export_errors():
+    from clevertap_mcp import campaigns, profiles
+
+    calls = []
+
+    def fake_request(env, method, path, body=None, params=None):
+        calls.append((path, params))
+        # CleverTap sometimes reports failures as status=success plus an error key.
+        return {"status": "success", "error": "Invalid cursor"} if "cursor" in (params or {}) else {"status": "success"}
+
+    originals = campaigns.ct_request, profiles.ct_request
+    campaigns.ct_request = profiles.ct_request = fake_request
+    try:
+        srv = CleverTapMCPServer("clevertap-integration", "integration")
+        srv.env["account_id"] = "id"
+        srv.env["passcode"] = "pass"
+        srv.call_tool("clevertap_list_content_blocks", {"pageSize": 500, "updatedFrom": "2026-12-01T00:00:00Z"})
+        srv.call_tool("clevertap_list_content_blocks", {})
+        srv.call_tool("clevertap_get_content_block", {"id": "42"})
+        _, cursor_error = srv.call_tool("clevertap_get_events", {"cursor": "x"})
+        try:
+            srv.call_tool("clevertap_get_content_block", {"id": "abc"})
+        except MCPError as e:
+            bad_id = e.code == -32602
+        else:
+            bad_id = False
+    finally:
+        campaigns.ct_request, profiles.ct_request = originals
+
+    assert calls[0] == ("/v1/contentBlock/list",
+                        {"updatedFrom": "2026-12-01T00:00:00Z", "pageNumber": 1, "pageSize": 100}), calls[0]
+    assert calls[1][1]["pageSize"] == 10, calls[1]
+    assert calls[2] == ("/v1/contentBlock/info", {"id": 42}), calls[2]
+    assert cursor_error is True and bad_id
 
 
 def test_message_reports_name_filter_and_compact():

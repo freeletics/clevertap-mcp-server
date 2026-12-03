@@ -11,3 +11,14 @@ class MCPError(Exception):
     def __init__(self, code, message):
         self.code = code
         self.message = message
+
+
+def int_arg(args, key, default):
+    """Integer tool argument; a non-numeric value is a parameter error, not an internal one."""
+    value = args.get(key)
+    if value in (None, ""):
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise MCPError(-32602, f"{key} must be an integer, got {value!r}") from None

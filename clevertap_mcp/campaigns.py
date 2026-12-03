@@ -3,7 +3,7 @@ reach real users on real devices."""
 
 import json
 
-from .errors import MCPError
+from .errors import MCPError, int_arg
 from .config import ENABLED_ID_FIELDS, SEND_MESSAGE_PATHS
 from .client import ct_request, is_error
 
@@ -449,8 +449,9 @@ _TOOL_TRIGGER_BULLETIN = {
 
 def _handle_list_content_blocks(env, args):
     params = {k: args[k] for k in ("createdAtFrom", "createdAtTo", "updatedFrom", "updatedTo") if args.get(k)}
-    params["pageNumber"] = int(args.get("pageNumber") or 1)
-    params["pageSize"] = min(int(args.get("pageSize") or 20), 100)
+    params["pageNumber"] = int_arg(args, "pageNumber", 1)
+    # Each block carries its full content (often email HTML), so keep the default page small.
+    params["pageSize"] = min(int_arg(args, "pageSize", 10), 100)
     resp = ct_request(env, "GET", "/v1/contentBlock/list", params=params)
     return json.dumps(resp, indent=2), is_error(resp)
 
@@ -458,7 +459,7 @@ def _handle_list_content_blocks(env, args):
 def _handle_get_content_block(env, args):
     if not args.get("id"):
         raise MCPError(-32602, "id is required")
-    resp = ct_request(env, "GET", "/v1/contentBlock/info", params={"id": int(args["id"])})
+    resp = ct_request(env, "GET", "/v1/contentBlock/info", params={"id": int_arg(args, "id", None)})
     return json.dumps(resp, indent=2), is_error(resp)
 
 
@@ -477,7 +478,7 @@ _TOOL_LIST_CONTENT_BLOCKS = {
             "updatedFrom": {"type": "string", "description": "ISO 8601"},
             "updatedTo": {"type": "string", "description": "ISO 8601"},
             "pageNumber": {"type": "integer", "description": "Page, starting at 1 (default 1)"},
-            "pageSize": {"type": "integer", "description": "Blocks per page, max 100 (default 20)"},
+            "pageSize": {"type": "integer", "description": "Blocks per page, max 100 (default 10). Each block includes its full content."},
         },
     },
 }
