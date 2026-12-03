@@ -21,13 +21,24 @@ def _handle_counts(env, path, args):
 
 _SAFE_PROFILE_FIELDS = {"platform"}  # never identity/email/name: results flow into model context
 _GROUP_PREFIXES = ("event_props.", "session_props.", "profile.")
-# Event/session property names that hold identifying values; never groupable.
-_IDENTIFYING_PROP_HINTS = ("email", "phone", "identity", "objectid")
+# Event/session property names that hold identifying values; never groupable. Matched on the
+# whole name (case, spaces, _ and - ignored) so "Phone model" or "Email opened" stay usable.
+_IDENTIFYING_PROP_NAMES = {
+    "email", "emailaddress", "phone", "phonenumber", "mobile", "mobilenumber", "identity",
+    "objectid", "userid", "name", "fullname", "firstname", "lastname",
+}
+# Only operators confirmed live on the export are forwarded to CleverTap; the rest are applied
+# locally only, so an unknown server-side meaning can't silently drop records.
+_SERVER_FILTER_OPS = {"contains"}
+
+
+def _identifying(name):
+    return name.lower().replace(" ", "").replace("_", "").replace("-", "") in _IDENTIFYING_PROP_NAMES
 
 
 def _same(v, x):
     """Export values and filter values differ in type (10 vs 10.0 vs "10"); compare loosely."""
-    if str(v) == str(x):
+    if str(v).lower() == str(x).lower():  # also True vs "true"
         return True
     try:
         return float(v) == float(x)
@@ -75,7 +86,7 @@ def _validate_breakdown_args(args):
             raise MCPError(-32602, f"unsupported group_by field {field!r}")
         if field.startswith("profile.") and field.partition(".")[2] not in _SAFE_PROFILE_FIELDS:
             raise MCPError(-32602, f"{field!r} not allowed: only profile.platform (no identifying fields)")
-        if any(h in field.partition(".")[2].lower() for h in _IDENTIFYING_PROP_HINTS):
+        if _identifying(field.partition(".")[2]):
             raise MCPError(-32602, f"{field!r} not allowed: looks like an identifying field")
     filters = args.get("filters") or []
     for f in filters:
@@ -83,6 +94,8 @@ def _validate_breakdown_args(args):
             raise MCPError(-32602, f"bad filter {f!r}; operators: {', '.join(_LOCAL_OPS)}")
         if f["operator"] in ("in", "not_in") and not isinstance(f.get("value"), list):
             raise MCPError(-32602, f"filter {f!r}: in/not_in need a list value")
+    if int_arg(args, "top_n", 200) < 1:
+        raise MCPError(-32602, "top_n must be at least 1")
     return group_by, filters
 
 
@@ -93,7 +106,7 @@ def _handle_event_breakdown(env, args):
     through the model is both slow and leaks personal data; aggregating here avoids both.
     """
     group_by, filters = _validate_breakdown_args(args)
-    since, until = args.get("since_ts"), args.get("until_ts")
+    since, until = int_arg(args, "since_ts", None), int_arg(args, "until_ts", None)
     max_pages = min(int_arg(args, "max_pages", 100), BREAKDOWN_MAX_PAGES)
     top_n = int_arg(args, "top_n", 200)
 
@@ -107,11 +120,12 @@ def _handle_event_breakdown(env, args):
     cursor = args.get("cursor")
     if not cursor:
         body = {"event_name": args["event_name"], "from": args["from"], "to": args["to"]}
-        if filters:
+        server_filters = [f for f in filters if f["operator"] in _SERVER_FILTER_OPS]
+        if server_filters:
             # Undocumented for the export, but confirmed live: the export honours event_properties
             # (a campaign filter cut a 215k-record day to 37k). Filters are still re-applied
             # locally below, because "contains" on the server also matched a few extra records.
-            body["event_properties"] = filters
+            body["event_properties"] = server_filters
         params = {"batch_size": 5000, "app": "false", "events": "false", "profile": "false"}
         step1 = ct_request(env, "POST", "/1/events.json", body=body, params=params, timeout=remaining())
         if "cursor" not in step1:
@@ -170,7 +184,7 @@ def _handle_event_breakdown(env, args):
             "filters/since_ts/until_ts, then add the counts together."
         )
     if failed:
-        result["error"] = failed
+        result["error"] = str(failed.get("error") or failed)[:500]  # 5xx bodies can be whole HTML pages
     # Only an error when nothing was counted; partial counts plus a cursor are still useful.
     return json.dumps(result, indent=2), bool(failed) and pages == 0
 

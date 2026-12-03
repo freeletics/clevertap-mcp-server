@@ -263,6 +263,50 @@ def test_event_breakdown_keeps_counts_on_failure_and_validates_args():
     assert rejected == [True, True, True], rejected
 
 
+def test_event_breakdown_first_page_failure_and_filter_forwarding():
+    posts = []
+
+    def fake_request(env, method, path, body=None, params=None, timeout=None):
+        if method == "POST":
+            posts.append(body)
+            return {"cursor": "c1"}
+        if params["cursor"] == "bad":
+            return {"status": "fail", "error": "<html>" + "x" * 5000 + "</html>", "code": 502}
+        return {"records": [{"ts": 20261203090000, "event_props": {"is_trial": True, "wzrk_id": "1_2"},
+                             "session_props": {"Phone model": "Pixel"}}]}
+
+    original = analytics.ct_request
+    analytics.ct_request = fake_request
+    try:
+        srv = CleverTapMCPServer("clevertap-integration", "integration")
+        srv.env["account_id"] = "id"
+        srv.env["passcode"] = "pass"
+        args = {"event_name": "X", "from": 20261203, "to": 20261203,
+                "group_by": ["session_props.Phone model"], "since_ts": "20261203084800",
+                "filters": [{"name": "wzrk_id", "operator": "contains", "value": "1"},
+                            {"name": "is_trial", "operator": "equals", "value": "true"}]}
+        text, is_error = srv.call_tool("clevertap_event_breakdown", args)
+        failed_text, failed_error = srv.call_tool(
+            "clevertap_event_breakdown", {"cursor": "bad", "group_by": ["date"]})
+        try:
+            srv.call_tool("clevertap_event_breakdown", {**args, "top_n": 0})
+        except MCPError as e:
+            top_n_rejected = e.code == -32602
+        else:
+            top_n_rejected = False
+    finally:
+        analytics.ct_request = original
+
+    out = json.loads(text)
+    # Harmless names containing "phone" stay groupable; "true" matches a boolean true.
+    assert is_error is False and out["groups"] == [{"key": {"session_props.Phone model": "Pixel"}, "count": 1}], out
+    # Only the operator confirmed live is forwarded to CleverTap.
+    assert posts[0]["event_properties"] == [args["filters"][0]], posts
+    failed = json.loads(failed_text)
+    assert failed_error is True and failed["next_cursor"] == "bad" and len(failed["error"]) <= 500, failed
+    assert top_n_rejected
+
+
 def test_content_blocks_and_export_errors():
     from clevertap_mcp import campaigns, profiles
 
