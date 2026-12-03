@@ -1,9 +1,10 @@
 """Counts, trends, and the async req_id poller. Read-only by nature."""
 
 import json
+import time
 
 from .errors import MCPError
-from .config import POLLABLE_PATHS
+from .config import POLL_INTERVAL, POLLABLE_PATHS
 from .client import ct_request, ct_request_with_poll, format_pollable_response, is_error
 
 
@@ -30,6 +31,8 @@ _LOCAL_OPS = {
     "not_exists": lambda v, x: v is None,
 }
 BREAKDOWN_MAX_PAGES = 1000
+# Stay well inside a gateway's request timeout; a longer job resumes from next_cursor.
+BREAKDOWN_TIME_BUDGET = 25
 
 
 def _group_value(record, field):
@@ -87,9 +90,20 @@ def _handle_event_breakdown(env, args):
             return json.dumps(step1, indent=2), True
         cursor = step1["cursor"]
 
-    counts, scanned, matched, pages = {}, 0, 0, 0
+    counts, scanned, matched, pages, stop_reason, waiting = {}, 0, 0, 0, "max_pages", False
+    deadline = time.time() + BREAKDOWN_TIME_BUDGET
     while cursor and pages < max_pages:
+        if time.time() >= deadline:
+            stop_reason = "export still being prepared" if waiting else "time budget"
+            break
         page = ct_request(env, "GET", "/1/events.json", params={"cursor": cursor})
+        if page.get("code") == 2:
+            # Confirmed live on the exports: "Request still in progress" — the page isn't ready
+            # yet. Wait and retry the same cursor; the deadline above bounds the waiting.
+            waiting = True
+            time.sleep(POLL_INTERVAL)
+            continue
+        waiting = False
         if is_error(page):
             return json.dumps({"error": page, "pages_read": pages}, indent=2), True
         pages += 1
@@ -105,7 +119,8 @@ def _handle_event_breakdown(env, args):
             matched += 1
             key = tuple(_group_value(rec, g) for g in group_by)
             counts[key] = counts.get(key, 0) + 1
-        cursor = page.get("next_cursor") if records else None
+        # Only a missing next_cursor ends the export; an empty page may be followed by more.
+        cursor = page.get("next_cursor")
 
     top_n = int(args.get("top_n") or 200)
     rows = sorted(counts.items(), key=lambda kv: -kv[1])
@@ -121,8 +136,8 @@ def _handle_event_breakdown(env, args):
     if cursor:
         result["next_cursor"] = cursor
         result["note"] = (
-            "Stopped at max_pages. Call again with this cursor and the same group_by/filters/"
-            "since_ts/until_ts, then add the counts together."
+            f"Stopped early ({stop_reason}). Call again with this cursor and the same group_by/"
+            "filters/since_ts/until_ts, then add the counts together."
         )
     return json.dumps(result, indent=2), False
 
@@ -326,7 +341,7 @@ _TOOL_EVENT_BREAKDOWN = {
         "views of one campaign after a given time, per platform and hour. Use it when "
         "clevertap_top_property_counts/clevertap_trends can't filter or split finely enough. It "
         "pages through the raw event export server-side and returns only counts (no personal "
-        "data). Large days take many pages: if truncated=true, call again with next_cursor and "
+        "data). Each call stops after ~25 s or max_pages; if truncated=true, call again with next_cursor and "
         "the same arguments and sum the counts. Timestamps are as exported by CleverTap "
         "(YYYYMMDDHHMMSS, account timezone)."
     ),

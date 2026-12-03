@@ -158,18 +158,24 @@ def test_event_breakdown_aggregates_pages_without_personal_data():
         "c2": {"records": [rec(20261203100000, "1796225863_20261202", "Android"),
                            rec(20261203100000, "999_20261203", "Android")],
                "next_cursor": "c3"},
-        "c3": {"records": []},
+        # An empty page with a next_cursor must not end the export.
+        "c3": {"records": [], "next_cursor": "c4"},
+        "c4": {"records": []},
     }
+    pending = {"c2": 1}  # c2 answers "still in progress" once before it is ready
     calls = []
 
     def fake_request(env, method, path, body=None, params=None):
         calls.append((method, path, body, params))
         if method == "POST":
             return {"cursor": "c1"}
+        if pending.get(params["cursor"]):
+            pending[params["cursor"]] -= 1
+            return {"status": "fail", "code": 2, "error": "Request still in progress, please retry later"}
         return pages[params["cursor"]]
 
-    original = analytics.ct_request
-    analytics.ct_request = fake_request
+    original, original_sleep = analytics.ct_request, analytics.time.sleep
+    analytics.ct_request, analytics.time.sleep = fake_request, lambda _s: None
     try:
         srv = CleverTapMCPServer("clevertap-integration", "integration")
         srv.env["account_id"] = "id"
@@ -190,9 +196,16 @@ def test_event_breakdown_aggregates_pages_without_personal_data():
             rejected = "profile.email" in str(e)
         else:
             rejected = False
+        # Past the time budget, return what was counted plus a cursor instead of hanging.
+        budget, analytics.BREAKDOWN_TIME_BUDGET = analytics.BREAKDOWN_TIME_BUDGET, 0
+        try:
+            timed_out, _ = srv.call_tool("clevertap_event_breakdown", args)
+        finally:
+            analytics.BREAKDOWN_TIME_BUDGET = budget
     finally:
-        analytics.ct_request = original
+        analytics.ct_request, analytics.time.sleep = original, original_sleep
 
+    assert json.loads(timed_out)["truncated"] is True and "time budget" in json.loads(timed_out)["note"]
     assert is_error is False, text
     out = json.loads(text)
     assert out["records_scanned"] == 5 and out["records_matched"] == 3 and not out["truncated"], out
