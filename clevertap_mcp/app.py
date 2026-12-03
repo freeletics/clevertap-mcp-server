@@ -52,10 +52,10 @@ def _tag_env(tool, env_label):
     return tagged
 
 
-# Which slice of the 34 tools a process exposes. The read and write sets are disjoint, so a
+# Which slice of the 37 tools a process exposes. The read and write sets are disjoint, so a
 # `read` instance and a `write` instance can sit behind one gateway without tool-name
-# collisions, letting the gateway grant the write half to fewer people. A reader sees 18 tools
-# at that URL; someone granted both sees all 34.
+# collisions, letting the gateway grant the write half to fewer people. A reader sees 21 tools
+# at that URL; someone granted both sees all 37.
 TOOL_MODES = ("all", "read", "write")
 
 _ALL_NAMES = frozenset(tool["name"] for tool in ALL_TOOLS)
@@ -73,7 +73,7 @@ class CleverTapMCPServer:
     deployments; the credentials in the environment decide which project is reached. Run one
     process per project.
 
-    `mode` selects which tools this process exposes: "all", "read" (the 18 reads) or "write"
+    `mode` selects which tools this process exposes: "all", "read" (the 21 reads) or "write"
     (the 16 writes). A tool outside the mode is absent from tools() AND refused by
     call_tool(), before any credential check — so the boundary does not depend on
     configuration having landed.
@@ -100,7 +100,7 @@ class CleverTapMCPServer:
         """Server-level guidance, returned once in the initialize result.
 
         Says what this instance is and is not, so the model does not attempt a tool that was
-        never offered. Deliberately here rather than appended to all 34 tool descriptions:
+        never offered. Deliberately here rather than appended to all 37 tool descriptions:
         tools/list is ~3.6k tokens and stays resident for the whole conversation, so a
         per-tool sentence costs ~265 tokens every session to convey what one sentence conveys
         for ~14. The environment label stays per-tool because both projects expose identically

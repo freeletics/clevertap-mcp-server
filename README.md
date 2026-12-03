@@ -4,7 +4,7 @@ The CleverTap REST API as MCP tools. Runs as a stdio MCP server behind a gateway
 login, per-user authorization and auditing; deployment lives with our infrastructure manifests,
 not here.
 
-**34 tools** — 18 reads (profiles, events, counts, trends, campaign/message reports,
+**37 tools** — 21 reads (profiles, events, counts, event breakdowns, trends, campaign/message reports, content blocks,
 wallet/voucher/coupon lookups, remote config, category groups) and 16 writes (upload
 profiles/events/device tokens, create/stop campaign, send message, external trigger,
 delete/demerge profile, bulletins, remote config, custom-list segments, catalog upload,
@@ -25,14 +25,14 @@ unchanged; **transport, authentication and auditing were dropped on purpose** �
 | `server.py` | stdio entry point: newline-delimited JSON-RPC 2.0 on stdin/stdout. No dependencies. |
 | `clevertap_mcp/config.py` | Region, timeouts, credentials from the environment, CleverTap path maps. |
 | `clevertap_mcp/client.py` | Authenticated HTTP against one CleverTap project, plus the async-poll and error-shape quirks. **Read the comments before "simplifying" anything here** — each one records a live-API surprise. |
-| `clevertap_mcp/errors.py` | `MCPError`. |
+| `clevertap_mcp/errors.py` | `MCPError` and `int_arg` (integer tool arguments). |
 | `clevertap_mcp/profiles.py` | Profiles, events, device tokens — 7 tools. |
-| `clevertap_mcp/analytics.py` | Counts, trends, `req_id` polling — 6 tools. |
-| `clevertap_mcp/campaigns.py` | Campaigns and outbound messaging — 8 tools. **The blast radius lives here.** |
+| `clevertap_mcp/analytics.py` | Counts, trends, event breakdowns, `req_id` polling — 7 tools. |
+| `clevertap_mcp/campaigns.py` | Campaigns, content blocks and outbound messaging — 10 tools. **The blast radius lives here.** |
 | `clevertap_mcp/segments.py` | Remote config, custom lists, catalog — 6 tools. |
 | `clevertap_mcp/loyalty.py` | Wallet, vouchers, coupons — 7 tools. |
 | `clevertap_mcp/reference.py` | The `clevertap://reference` resource. |
-| `clevertap_mcp/app.py` | Assembles the 34 tools from the five domain modules, and `CleverTapMCPServer` — tool listing, resource listing, dispatch. |
+| `clevertap_mcp/app.py` | Assembles the 37 tools from the five domain modules, and `CleverTapMCPServer` — tool listing, resource listing, dispatch. |
 | `test_server.py` | `python3 test_server.py` — self-check, no framework, no network. |
 
 Each domain module owns three exports, and that co-location is the point of the split: a
@@ -60,7 +60,7 @@ none should be — in production they are injected from a secret store.
 | `CLEVERTAP_PASSCODE` | yes | `X-CleverTap-Passcode` |
 | `CLEVERTAP_TOKEN` | no | `X-CleverTap-Token` — only needed by `clevertap_trigger_external_campaign` when triggering more than one campaign at once. Single-campaign triggers work without it. |
 | `CLEVERTAP_ENV` | no | `integration` \| `production` (default `integration`). Selects the label stamped onto every tool description so the model can see which project it is talking to. It does **not** select credentials. |
-| `CLEVERTAP_TOOLS` | no | `all` \| `read` \| `write` (default `all`). Which slice of the 34 tools this process exposes. |
+| `CLEVERTAP_TOOLS` | no | `all` \| `read` \| `write` (default `all`). Which slice of the 37 tools this process exposes. |
 | `CLEVERTAP_IDENTIFIER_TYPES` | no | Comma-separated subset of `identity`, `email`, `objectId` (default: all three). Restricts which user-lookup fields `get_user_profiles`/`get_wallet_details`/messaging tools advertise, to match this account's Settings → User Identity config — CleverTap returns an opaque 503 for a disabled identifier type rather than a clear error. An unrecognised value falls back to all three. |
 
 One process serves exactly one CleverTap project. Which project is reached is decided by the
@@ -76,20 +76,20 @@ credentials are provisioned.
 
 ### Tool modes
 
-`CLEVERTAP_TOOLS` selects which slice of the 34 tools a process serves. Out-of-scope tools are
+`CLEVERTAP_TOOLS` selects which slice of the 37 tools a process serves. Out-of-scope tools are
 absent from `tools/list` **and** refused by `tools/call` — checked before the credential
 check, so a refusal never depends on configuration having landed.
 
 | Mode | Tools | Use for |
 |---|---|---|
-| `all` | 34 | Integration |
-| `read` | 18 | Production |
+| `all` | 37 | Integration |
+| `read` | 21 | Production |
 | `write` | 16 | Production, later — see the warning below |
 
-`read` and `write` **partition** the 34 exactly, with no overlap (asserted in
+`read` and `write` **partition** the 37 exactly, with no overlap (asserted in
 `test_server.py`). That is what lets a read instance and a write instance sit behind one
-gateway without duplicate tool names: a reader sees 18 tools at that URL, someone granted both
-sees all 34, and there is only one endpoint to maintain.
+gateway without duplicate tool names: a reader sees 21 tools at that URL, someone granted both
+sees all 37, and there is only one endpoint to maintain.
 
 Each write tool also enforces its own `confirm=true` argument, but `confirm` is set by the
 *model*, so it guards against the model being careless — not against prompt injection in data
@@ -97,7 +97,7 @@ the model reads (an Instagram comment, a CleverTap profile custom field). The mo
 boundary that holds, because there is no `confirm` left for injected text to flip.
 
 Same idea as a server-level `READ_ONLY_MODE`, which beats an external allow-list for a tool
-surface this size — 16 names to deny here rather than 18 to enumerate there. Layer an
+surface this size — 16 names to deny here rather than 21 to enumerate there. Layer an
 allow-list on top anyway if you want default-deny.
 
 Write tools are annotated `destructiveHint: true`, which is what lets a gateway policy
@@ -182,12 +182,12 @@ When that happens, reconsider migrating — the destination was never in doubt, 
 What to know going in:
 
 - **The migration is ~55 lines in one file.** Only `server.py` changes. Nothing in
-  `clevertap_mcp/` moves: the 34 tool dicts pass through `mcp.types.Tool.model_validate()`
+  `clevertap_mcp/` moves: the 37 tool dicts pass through `mcp.types.Tool.model_validate()`
   unmodified, `annotations.destructiveHint` included (verified against 2.0.0). The transport is
   already isolated behind `tools()` / `call_tool()` / `read_resource()` — that is what the
   package split bought.
 - **Use the low-level `Server`,** not the high-level `MCPServer`. The high-level API infers
-  schemas from Python type hints, which would mean rewriting all 34 hand-written JSON Schemas.
+  schemas from Python type hints, which would mean rewriting all 37 hand-written JSON Schemas.
   The same applies to the TypeScript SDK: its low-level `Server` takes raw JSON Schema, its
   `McpServer` wants Zod.
 - **Pin exactly** — `mcp==2.0.0`, never a `>=` range. An unpinned `mcp>=1.0.0` is exactly how

@@ -19,7 +19,7 @@ from .config import (
 )
 
 
-def ct_request(env, method, path, body=None, params=None, extra_headers=None):
+def ct_request(env, method, path, body=None, params=None, extra_headers=None, timeout=HTTP_TIMEOUT):
     """Low-level authenticated request against one CleverTap environment.
 
     Always returns a dict — HTTP and network errors are normalized into
@@ -54,7 +54,7 @@ def ct_request(env, method, path, body=None, params=None, extra_headers=None):
 
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8")
             return json.loads(raw) if raw.strip() else {"status": "success"}
     except urllib.error.HTTPError as e:
