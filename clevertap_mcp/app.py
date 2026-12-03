@@ -79,7 +79,7 @@ class CleverTapMCPServer:
     configuration having landed.
     """
 
-    version = "2.3.0"
+    version = "2.4.0"
 
     def __init__(self, mcp_name, env_key, mode="all"):
         if env_key not in ENV_LABELS:
