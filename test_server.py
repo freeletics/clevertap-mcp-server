@@ -34,10 +34,10 @@ urllib.request.urlopen = _no_network
 
 
 def test_tool_registration():
-    assert len(app.ALL_TOOLS) == 35, len(app.ALL_TOOLS)
+    assert len(app.ALL_TOOLS) == 37, len(app.ALL_TOOLS)
     assert len(app.WRITE_TOOLS) == 16, sorted(app.WRITE_TOOLS)
     reads = {t["name"] for t in app.ALL_TOOLS} - app.WRITE_TOOLS
-    assert len(reads) == 19, sorted(reads)
+    assert len(reads) == 21, sorted(reads)
     assert set(app.HANDLERS) == {t["name"] for t in app.ALL_TOOLS}
     # Every tool name is namespaced, so nothing collides with another server behind a gateway.
     for tool in app.ALL_TOOLS:
@@ -51,12 +51,12 @@ def test_tool_modes():
     ro = CleverTapMCPServer("clevertap-production", "production", mode="read")
     wo = CleverTapMCPServer("clevertap-production", "production", mode="write")
 
-    assert len(full.tools()) == 35
-    assert len(ro.tools()) == 19
+    assert len(full.tools()) == 37
+    assert len(ro.tools()) == 21
     assert len(wo.tools()) == 16
     assert not (app.WRITE_TOOLS & {t["name"] for t in ro.tools()})
     assert {t["name"] for t in wo.tools()} == app.WRITE_TOOLS
-    # read and write must partition the 35 exactly — a deployment may run a read instance and
+    # read and write must partition the 37 exactly — a deployment may run a read instance and
     # a write instance behind one gateway, where an overlap is a duplicate tool name.
     assert not ({t["name"] for t in ro.tools()} & {t["name"] for t in wo.tools()})
     assert {t["name"] for t in ro.tools()} | {t["name"] for t in wo.tools()} == {
@@ -284,7 +284,7 @@ def test_jsonrpc_dispatch():
     assert init["result"]["serverInfo"]["name"] == "clevertap-integration"
     assert init["result"]["capabilities"] == {"tools": {}, "resources": {}}
 
-    # Mode is stated once here rather than appended to all 35 tool descriptions, which would
+    # Mode is stated once here rather than appended to all 37 tool descriptions, which would
     # cost ~265 tokens per session to say what this says for ~14.
     for mode, expect in (("read", "READ-ONLY"), ("write", "WRITE-ONLY"), ("all", "Both read and write")):
         s = CleverTapMCPServer("x", "production", mode=mode)
@@ -296,7 +296,7 @@ def test_jsonrpc_dispatch():
     assert rpc(srv, {"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
 
     assert rpc(srv, {"jsonrpc": "2.0", "id": 2, "method": "ping"})["result"] == {}
-    assert len(rpc(srv, {"jsonrpc": "2.0", "id": 3, "method": "tools/list"})["result"]["tools"]) == 35
+    assert len(rpc(srv, {"jsonrpc": "2.0", "id": 3, "method": "tools/list"})["result"]["tools"]) == 37
 
     res = rpc(srv, {"jsonrpc": "2.0", "id": 4, "method": "resources/list"})["result"]["resources"]
     assert res[0]["uri"] == "clevertap://reference"
@@ -338,7 +338,7 @@ def test_stdio_end_to_end():
     # Exactly two responses: the notification must not have produced one.
     assert len(out) == 2, out
     assert out[0]["result"]["serverInfo"]["name"] == "clevertap-production"
-    assert len(out[1]["result"]["tools"]) == 19, "read mode should expose 19 tools"
+    assert len(out[1]["result"]["tools"]) == 21, "read mode should expose 21 tools"
     assert "tools=read" in proc.stderr and "credentials=MISSING" in proc.stderr
 
     bad = subprocess.run(

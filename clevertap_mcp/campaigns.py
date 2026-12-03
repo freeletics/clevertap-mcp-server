@@ -447,10 +447,59 @@ _TOOL_TRIGGER_BULLETIN = {
 
 # --- registration ---------------------------------------------------------------
 
+def _handle_list_content_blocks(env, args):
+    params = {k: args[k] for k in ("createdAtFrom", "createdAtTo", "updatedFrom", "updatedTo") if args.get(k)}
+    params["pageNumber"] = int(args.get("pageNumber") or 1)
+    params["pageSize"] = min(int(args.get("pageSize") or 20), 100)
+    resp = ct_request(env, "GET", "/v1/contentBlock/list", params=params)
+    return json.dumps(resp, indent=2), is_error(resp)
+
+
+def _handle_get_content_block(env, args):
+    if not args.get("id"):
+        raise MCPError(-32602, "id is required")
+    resp = ct_request(env, "GET", "/v1/contentBlock/info", params={"id": int(args["id"])})
+    return json.dumps(resp, indent=2), is_error(resp)
+
+
+_TOOL_LIST_CONTENT_BLOCKS = {
+    "name": "clevertap_list_content_blocks",
+    "description": (
+        "List content blocks — reusable snippets (text, HTML, images) shared across email and "
+        "other campaigns — newest first, paginated. Optionally filter by created/updated time. "
+        "Use clevertap_get_content_block for one block's full content."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "createdAtFrom": {"type": "string", "description": "ISO 8601, e.g. 2026-12-01T00:00:00Z"},
+            "createdAtTo": {"type": "string", "description": "ISO 8601"},
+            "updatedFrom": {"type": "string", "description": "ISO 8601"},
+            "updatedTo": {"type": "string", "description": "ISO 8601"},
+            "pageNumber": {"type": "integer", "description": "Page, starting at 1 (default 1)"},
+            "pageSize": {"type": "integer", "description": "Blocks per page, max 100 (default 20)"},
+        },
+    },
+}
+
+
+_TOOL_GET_CONTENT_BLOCK = {
+    "name": "clevertap_get_content_block",
+    "description": "Get one content block by its numeric id, including its content.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {"id": {"type": "integer", "description": "Content block id"}},
+        "required": ["id"],
+    },
+}
+
+
 TOOLS = [
     _TOOL_GET_CAMPAIGNS,
     _TOOL_GET_CAMPAIGN_REPORT,
     _TOOL_GET_MESSAGE_REPORTS,
+    _TOOL_LIST_CONTENT_BLOCKS,
+    _TOOL_GET_CONTENT_BLOCK,
     _TOOL_CREATE_CAMPAIGN,
     _TOOL_STOP_CAMPAIGN,
     _TOOL_SEND_MESSAGE,
@@ -462,6 +511,8 @@ HANDLERS = {
     "clevertap_get_campaigns": _handle_get_campaigns,
     "clevertap_get_campaign_report": _handle_get_campaign_report,
     "clevertap_get_message_reports": _handle_get_message_reports,
+    "clevertap_list_content_blocks": _handle_list_content_blocks,
+    "clevertap_get_content_block": _handle_get_content_block,
     "clevertap_create_campaign": _handle_create_campaign,
     "clevertap_stop_campaign": _handle_stop_campaign,
     "clevertap_send_message": _handle_send_message,
