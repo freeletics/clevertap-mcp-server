@@ -67,7 +67,8 @@ def _handle_get_message_reports(env, args):
         # Confirmed live: CleverTap silently ignores status=["draft"] and returns every status
         # ("scheduled" is honoured), so enforce the status filter here too.
         if args.get("status"):
-            wanted = {str(x).lower() for x in args["status"]}
+            status = args["status"] if isinstance(args["status"], list) else [args["status"]]
+            wanted = {str(x).lower() for x in status}
             messages = [m for m in messages if str(m.get("status", "")).lower() in wanted]
         if args.get("compact"):
             messages = [_compact_message(m) for m in messages]

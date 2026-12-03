@@ -309,14 +309,42 @@ def test_event_breakdown_first_page_failure_and_filter_forwarding():
     assert top_n_rejected
 
 
+def test_event_breakdown_resumed_calls_sum_correctly():
+    # Page 1: A x2, B x1. Page 2: B x2, C x1. top_n=1 must not cut groups from a multi-call series.
+    pages = {"c1": {"records": [{"ts": 1, "event_props": {"k": v}} for v in "AAB"], "next_cursor": "c2"},
+             "c2": {"records": [{"ts": 1, "event_props": {"k": v}} for v in "BBC"]}}
+    original = analytics.ct_request
+    analytics.ct_request = lambda env, m, p, body=None, params=None, timeout=None: (
+        {"cursor": "c1"} if m == "POST" else pages[params["cursor"]])
+    try:
+        srv = CleverTapMCPServer("clevertap-integration", "integration")
+        srv.env["account_id"] = "id"
+        srv.env["passcode"] = "pass"
+        base = {"event_name": "E", "from": 1, "to": 1, "group_by": ["event_props.k"], "top_n": 1}
+        first = json.loads(srv.call_tool("clevertap_event_breakdown", {**base, "max_pages": 1})[0])
+        second = json.loads(srv.call_tool("clevertap_event_breakdown", {**base, "cursor": first["next_cursor"]})[0])
+        single = json.loads(srv.call_tool("clevertap_event_breakdown", base)[0])
+    finally:
+        analytics.ct_request = original
+
+    total = {}
+    for g in first["groups"] + second["groups"]:
+        total[g["key"]["event_props.k"]] = total.get(g["key"]["event_props.k"], 0) + g["count"]
+    assert total == {"A": 2, "B": 3, "C": 1}, total
+    # A single complete call still honours top_n.
+    assert single["groups"] == [{"key": {"event_props.k": "B"}, "count": 3}], single
+
+
 def test_breakdown_value_matching_and_identifying_names():
     same, ident = analytics._same, analytics._identifying
     assert same(10.0, 10) and same("10", 10.0) and same(True, "true")
     assert not same("Android", "android")  # strings stay case-sensitive
     assert not same("12345678901234567891", "12345678901234567892")  # no float collisions
-    for name in ("Email ID", "user_email", "Customer Email", "phone_no", "Identity", "first_name"):
+    for name in ("Email ID", "user_email", "Customer Email", "phone_no", "Identity", "first_name",
+                 "customer_id", "Phone", "mobile"):
         assert ident(name), name
-    for name in ("Phone model", "Email opened", "Workout name", "name", "wzrk_id", "Campaign type"):
+    for name in ("Phone model", "Email opened", "Workout name", "name", "wzrk_id", "Campaign type",
+                 "is_mobile", "iPhone"):
         assert not ident(name), name
 
 
@@ -378,6 +406,8 @@ def test_message_reports_name_filter_and_compact():
             "name_contains": "wrapped", "compact": True,
         })
         plain, _ = srv.call_tool("clevertap_get_message_reports", {"from": "20261101", "to": "20270131"})
+        as_string, _ = srv.call_tool("clevertap_get_message_reports",
+                                     {"from": "20261101", "to": "20270131", "status": "draft"})
     finally:
         campaigns.ct_request = original
 
@@ -389,6 +419,8 @@ def test_message_reports_name_filter_and_compact():
                                 "sent": 3, "viewed": 2, "clicked": 1}], out
     # CleverTap ignores status=["draft"], so the server must drop the completed one itself.
     assert all(m["status"] == "draft" for m in out["messages"]), out
+    # A single status sent as a string must not be split into letters.
+    assert json.loads(as_string)["total_results"] == 2, as_string
     # Without the new arguments the response is passed through unchanged.
     assert json.loads(plain) == report
 
@@ -422,6 +454,17 @@ def test_profile_exports_wait_for_pending_pages_and_uploads_do_not_crash():
         profiles.ct_request, profiles.time.sleep = original, original_sleep
 
     assert is_error is False and json.loads(text)["records"] == [{"x": 1}], text
+
+    # Still not ready after waiting: hand back the cursor instead of failing or losing it.
+    original, original_timeout = profiles.ct_request, profiles.POLL_TIMEOUT
+    profiles.ct_request = lambda *a, **k: {"status": "fail", "code": 2, "error": "Request still in progress"}
+    profiles.POLL_TIMEOUT = 0
+    try:
+        pending, pending_error = srv.call_tool("clevertap_get_events", {"cursor": "slow"})
+    finally:
+        profiles.ct_request, profiles.POLL_TIMEOUT = original, original_timeout
+    assert pending_error is False and json.loads(pending)["status"] == "pending", pending
+    assert json.loads(pending)["cursor"] == "slow", pending
     assert calls[0][2]["events"] == "false" and calls[0][2]["batch_size"] == 100, calls[0]
     for upload_text, upload_error in uploads:
         assert upload_error is False and upload_text.startswith("DRY RUN"), upload_text

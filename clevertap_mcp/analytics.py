@@ -27,16 +27,19 @@ _GROUP_PREFIXES = ("event_props.", "session_props.", "profile.")
 # blocked, "Phone model", "Email opened" and "Workout name" stay usable. Best-effort, not a
 # guarantee: other property values come back verbatim.
 _IDENTIFYING_SUFFIXES = (
-    "email", "emailid", "emailaddress", "phone", "phoneno", "phonenumber", "mobile", "mobileno",
-    "mobilenumber", "identity", "objectid", "userid", "fullname", "firstname", "lastname",
+    "email", "emailid", "emailaddress", "phoneno", "phonenumber", "mobileno", "mobilenumber",
+    "identity", "objectid", "userid", "customerid", "fullname", "firstname", "lastname",
 )
+# Matched exactly only: as suffixes they would block "is_mobile", "iPhone", "Smartphone".
+_IDENTIFYING_EXACT = {"phone", "mobile"}
 # Only operators confirmed live on the export are forwarded to CleverTap; the rest are applied
 # locally only, so an unknown server-side meaning can't silently drop records.
 _SERVER_FILTER_OPS = {"contains"}
 
 
 def _identifying(name):
-    return name.lower().replace(" ", "").replace("_", "").replace("-", "").endswith(_IDENTIFYING_SUFFIXES)
+    n = name.lower().replace(" ", "").replace("_", "").replace("-", "")
+    return n in _IDENTIFYING_EXACT or n.endswith(_IDENTIFYING_SUFFIXES)
 
 
 def _same(v, x):
@@ -174,13 +177,17 @@ def _handle_event_breakdown(env, args):
         cursor = page.get("next_cursor")
 
     rows = sorted(counts.items(), key=lambda kv: -kv[1])
+    # top_n only on a single complete call: in a resumed series every call must return all its
+    # groups, or summing the calls undercounts groups that miss one call's top_n.
+    if not (cursor or args.get("cursor")):
+        rows = rows[:top_n]
     result = {
         "status": "success",
         "pages_read": pages,
         "records_scanned": scanned,
         "records_matched": matched,
         "distinct_groups": len(rows),
-        "groups": [{"key": dict(zip(group_by, k)), "count": c} for k, c in rows[:top_n]],
+        "groups": [{"key": dict(zip(group_by, k)), "count": c} for k, c in rows],
         "truncated": bool(cursor),
     }
     if cursor:
@@ -428,7 +435,7 @@ _TOOL_EVENT_BREAKDOWN = {
             "since_ts": {"type": "integer", "description": "Only events at or after this time, YYYYMMDDHHMMSS"},
             "until_ts": {"type": "integer", "description": "Only events before this time, YYYYMMDDHHMMSS"},
             "max_pages": {"type": "integer", "description": f"Export pages to read per call (default 100, max {BREAKDOWN_MAX_PAGES})"},
-            "top_n": {"type": "integer", "description": "Groups to return, largest first (default 200)"},
+            "top_n": {"type": "integer", "description": "Groups to return, largest first (default 200). Ignored when the breakdown spans several calls (truncated or resumed): those return every group so the counts can be summed."},
             "cursor": {"type": "string", "description": "next_cursor from a truncated call, to resume"},
         },
         "required": ["group_by"],
